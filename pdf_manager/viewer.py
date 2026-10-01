@@ -194,6 +194,8 @@ class OcrWorker(QThread):
     done = Signal(str)
     failed = Signal(str)
 
+    cancelled = Signal()
+
     def __init__(self, in_path: str, out_path: str):
         super().__init__()
         self.in_path = in_path
@@ -204,8 +206,11 @@ class OcrWorker(QThread):
             lang = ocr.ocr_document(
                 self.in_path, self.out_path,
                 progress=lambda c, t, m: self.progress.emit(c, t, m),
+                cancelled=self.isInterruptionRequested,
             )
             self.done.emit(lang)
+        except ocr.OcrCancelled:
+            self.cancelled.emit()
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -965,6 +970,7 @@ class _ShapeDialog(QDialog):
 
 class ViewerWindow(QMainWindow):
     titleChanged = Signal()
+    pathChanged = Signal(str, str)      # (ancien chemin, nouveau chemin)
 
     def __init__(self, path: str, library=None):
         super().__init__()
@@ -2462,6 +2468,14 @@ class ViewerWindow(QMainWindow):
             return
         base, ext = os.path.splitext(self.path)
         out1, out2 = f"{base}_partie1{ext}", f"{base}_partie2{ext}"
+        existing = [os.path.basename(f) for f in (out1, out2) if os.path.exists(f)]
+        if existing and QMessageBox.question(
+            self, "Fichiers existants",
+            "Ces fichiers existent déjà et seront remplacés :\n\n"
+            + "\n".join(existing) + "\n\nContinuer ?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
         try:
             pdf_ops.save_doc_pages(self.doc, first, out1)
             pdf_ops.save_doc_pages(self.doc, second, out2)
@@ -2546,7 +2560,7 @@ class ViewerWindow(QMainWindow):
         resp = QMessageBox.question(
             self, "Enregistrer",
             "Remplacer le fichier original ?\n\n"
-            "Oui  : ecrase le fichier d'origine.\n"
+            "Oui  : écrase le fichier d'origine.\n"
             "Non  : choisir un autre nom de fichier.",
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
             QMessageBox.Yes,
@@ -2575,7 +2589,7 @@ class ViewerWindow(QMainWindow):
             pdf_ops.save_doc_pages(self.doc, order, tmp)
         except Exception as e:
             self._safe_remove(tmp)
-            QMessageBox.critical(self, "Erreur", f"Echec de l'enregistrement :\n{e}")
+            QMessageBox.critical(self, "Erreur", f"Échec de l'enregistrement :\n{e}")
             return
 
         # 2) On libere notre verrou si on ecrase le fichier en cours.
@@ -2596,29 +2610,32 @@ class ViewerWindow(QMainWindow):
                 except Exception:
                     pass
             QMessageBox.critical(
-                self, "Fichier verrouille",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouille "
-                "par un autre programme (visionneuse/apercu PDF, OneDrive, antivirus).\n\n"
-                "Fermez ce programme puis reessayez.\n\nDetail : " + err
+                self, "Fichier verrouillé",
+                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
+                "par un autre programme (visionneuse/aperçu PDF, OneDrive, antivirus).\n\n"
+                "Fermez ce programme puis réessayez.\n\nDétail : " + err
             )
             return
 
-        # 4) Rechargement du document enregistre + vues.
+        # 4) Rechargement du document enregistré + vues.
+        previous = self.path
         self.path = out_path
         try:
             self.doc = fitz.open(self.path)
         except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Document enregistre mais non rouvert :\n{e}")
+            QMessageBox.critical(self, "Erreur", f"Document enregistré mais non rouvert :\n{e}")
             return
         self._reload_views()
         self._dirty = False
         self._refresh_title()
+        if os.path.abspath(previous) != os.path.abspath(out_path):
+            self.pathChanged.emit(previous, out_path)
 
         # 5) Mise a jour de la liste / vignette dans la bibliotheque.
         if self.library:
             self.library.notify_new_file(out_path)
 
-        self.statusBar().showMessage(f"Enregistre : {out_path}")
+        self.statusBar().showMessage(f"Enregistré : {out_path}")
 
     def _safe_replace(self, src, dst):
         """Remplace dst par src avec quelques re-essais (verrous transitoires)."""
@@ -2639,15 +2656,6 @@ class ViewerWindow(QMainWindow):
         except OSError:
             pass
 
-    def _delete_source(self):
-        try:
-            src = self.path
-            os.remove(src)
-            if self.library:
-                self.library.notify_removed_file(src)
-        except OSError:
-            pass
-
     # ------------------------------------------------------------- OCR --
     def run_ocr(self):
         if not ocr.is_available():
@@ -2662,7 +2670,7 @@ class ViewerWindow(QMainWindow):
         resp = QMessageBox.question(
             self, "OCR",
             "Remplacer le fichier original par sa version cherchable (OCR) ?\n\n"
-            "Oui  : ecrase le fichier d'origine.\n"
+            "Oui  : écrase le fichier d'origine.\n"
             "Non  : choisir un autre nom de fichier.",
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
         )
@@ -2682,10 +2690,12 @@ class ViewerWindow(QMainWindow):
                 out_path += ".pdf"
 
         # OCR sur l'état courant (édité) du document : source dans un temporaire.
-        self._ocr_src_tmp = os.path.join(tempfile.gettempdir(), "gpdf_ocr_src.pdf")
+        fd, self._ocr_src_tmp = tempfile.mkstemp(prefix="pdfm_ocr_", suffix=".pdf")
+        os.close(fd)
         try:
             pdf_ops.save_doc_pages(self.doc, self._current_order(), self._ocr_src_tmp)
         except Exception as e:
+            self._safe_remove(self._ocr_src_tmp)
             QMessageBox.critical(self, "Erreur", f"Préparation OCR échouée :\n{e}")
             return
         self._ocr_final = out_path
@@ -2699,6 +2709,7 @@ class ViewerWindow(QMainWindow):
         self._ocr_worker.progress.connect(self._on_ocr_progress)
         self._ocr_worker.done.connect(self._on_ocr_done)
         self._ocr_worker.failed.connect(self._on_ocr_failed)
+        self._ocr_worker.cancelled.connect(self._on_ocr_cancelled)
         self._progress.canceled.connect(self._ocr_worker.requestInterruption)
         self._ocr_worker.start()
 
@@ -2709,6 +2720,11 @@ class ViewerWindow(QMainWindow):
             self._progress.setMaximum(total)
             self._progress.setValue(current)
         self._progress.setLabelText(message)
+
+    def _on_ocr_cancelled(self):
+        self._safe_remove(getattr(self, "_ocr_src_tmp", ""))
+        self._safe_remove(getattr(self, "_ocr_out_tmp", ""))
+        self.statusBar().showMessage("OCR annulé — le document n'a pas été modifié.")
 
     def _on_ocr_done(self, lang):
         if self._progress:
@@ -2734,9 +2750,9 @@ class ViewerWindow(QMainWindow):
                 except Exception:
                     pass
             QMessageBox.critical(
-                self, "Fichier verrouille",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouille "
-                "par un autre programme.\n\nDetail : " + err
+                self, "Fichier verrouillé",
+                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
+                "par un autre programme.\n\nDétail : " + err
             )
             return
 
@@ -2744,8 +2760,9 @@ class ViewerWindow(QMainWindow):
             self.path = final
             try:
                 self.doc = fitz.open(self.path)
-            except Exception:
-                pass
+            except Exception as e:
+                QMessageBox.critical(
+                    self, "Erreur", f"Document traité mais non rouvert :\n{e}")
             self._reload_views()
             self._dirty = False
             self._refresh_title()

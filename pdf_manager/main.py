@@ -65,11 +65,36 @@ def _pdf_args(argv: List[str]) -> List[str]:
     return paths
 
 
+def _install_excepthook() -> None:
+    """Une exception dans un slot Qt n'a nulle part où s'afficher dans
+    l'exécutable (pas de console) : l'action échouait en silence. On la montre."""
+    import traceback
+
+    def hook(exc_type, exc, tb):
+        detail = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            sys.stderr.write(detail)
+        except Exception:
+            pass
+        try:
+            from PySide6.QtWidgets import QMessageBox
+            box = QMessageBox(QMessageBox.Critical, "Erreur inattendue",
+                              f"Une erreur est survenue :
+{exc}")
+            box.setDetailedText(detail)
+            box.exec()
+        except Exception:
+            pass
+
+    sys.excepthook = hook
+
+
 def main() -> int:
     from PySide6.QtWidgets import QApplication
     from .library import LibraryWindow
     from .theme import APP_QSS
 
+    _install_excepthook()
     app = QApplication(sys.argv)
     app.setApplicationName("PDF Manager")
     icon_path = _app_icon_path()

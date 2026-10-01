@@ -36,6 +36,13 @@ THUMB_MAX = 260
 CARD_W = 300
 
 
+def norm_path(path: str) -> str:
+    """Forme canonique d'un chemin (absolu, séparateurs de l'OS) : la boîte de
+    dialogue Qt donne « C:/dossier/a.pdf », l'explorateur « C:\\dossier\\a.pdf » ;
+    sans cela, un même fichier apparaîtrait deux fois dans la bibliothèque."""
+    return os.path.normpath(os.path.abspath(path))
+
+
 class SearchResultsDialog(QDialog):
     """Affiche les résultats de recherche ; double-clic ouvre le document."""
 
@@ -373,6 +380,14 @@ class MultiOcrWorker(QThread):
         self.replace = replace
 
     @staticmethod
+    def _discard(path):
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+    @staticmethod
     def _safe_replace(src, dst):
         for _ in range(6):
             try:
@@ -397,7 +412,12 @@ class MultiOcrWorker(QThread):
                 if self.replace:
                     # OCR vers un temporaire, puis remplacement de l'original.
                     tmp = p + ".ocr_tmp.pdf"
-                    ocr.ocr_document(p, tmp, progress=cb)
+                    try:
+                        ocr.ocr_document(p, tmp, progress=cb,
+                                         cancelled=self.isInterruptionRequested)
+                    except BaseException:
+                        self._discard(tmp)
+                        raise
                     if self._safe_replace(tmp, p):
                         outputs.append(p)
                     else:
@@ -411,9 +431,13 @@ class MultiOcrWorker(QThread):
                     out = os.path.join(
                         os.path.dirname(p), pdf_ops.suggest_name_from(p, "_ocr")
                     )
-                    ocr.ocr_document(p, out, progress=cb)
+                    ocr.ocr_document(p, out, progress=cb,
+                                     cancelled=self.isInterruptionRequested)
                     outputs.append(out)
                 base_done += n
+            self.done.emit(outputs)
+        except ocr.OcrCancelled:
+            # Les documents déjà traités restent valables : on les signale.
             self.done.emit(outputs)
         except Exception as e:
             self.failed.emit(str(e))
@@ -714,7 +738,8 @@ class LibraryWindow(QMainWindow):
     def add_paths(self, paths: List[str]):
         added = 0
         for p in paths:
-            if not p.lower().endswith(".pdf"):
+            p = norm_path(p) if p else p
+            if not p or not p.lower().endswith(".pdf"):
                 continue
             if p in self._cards:
                 continue
@@ -826,13 +851,15 @@ class LibraryWindow(QMainWindow):
             if confirm != QMessageBox.Yes:
                 return
 
+        undeleted: List[str] = []
         for p in targets:
-            self._close_tab_for_path(p)        # ferme l'onglet et libère le fichier
+            if not self._close_tab_for_path(p):    # modifications à conserver
+                continue
             if delete_disk:
                 try:
                     os.remove(p)
                 except OSError:
-                    pass
+                    undeleted.append(os.path.basename(p))
             card = self._cards.pop(p, None)
             if card:
                 self.flow.removeWidget(card)
@@ -843,6 +870,13 @@ class LibraryWindow(QMainWindow):
                 self._selection.remove(p)
         self._refresh_badges()
         self._update_empty_hint()
+        if undeleted:
+            QMessageBox.warning(
+                self, "Suppression incomplète",
+                "Ces fichiers n'ont pas pu être supprimés du disque (ouverts "
+                "dans un autre programme ?). Ils ne sont plus dans la liste :\n\n"
+                + "\n".join(undeleted)
+            )
 
     # ----------------------------------------------- Menu contextuel carte --
     def _card_context_menu(self, path, global_pos):
@@ -893,7 +927,8 @@ class LibraryWindow(QMainWindow):
         if os.path.exists(new_path):
             QMessageBox.warning(self, "Renommer", "Un fichier de ce nom existe déjà.")
             return
-        self._close_tab_for_path(path)        # libère le verrou si ouvert
+        if not self._close_tab_for_path(path):    # libère le verrou si ouvert
+            return
         try:
             os.rename(path, new_path)
         except OSError as e:
@@ -927,6 +962,7 @@ class LibraryWindow(QMainWindow):
 
         Les fichiers sont ajoutés à la bibliothèque (s'ils n'y sont pas déjà)
         puis affichés dans le volet de droite."""
+        paths = [norm_path(p) for p in paths]
         self.add_paths(paths)
         for path in paths:
             if path in self._cards:
@@ -934,17 +970,27 @@ class LibraryWindow(QMainWindow):
 
     def open_viewer(self, path: str):
         from .viewer import ViewerWindow
+        path = norm_path(path)
         # Onglet déjà ouvert pour ce document ?
         existing = self._open_tabs.get(path)
         if existing is not None and self.tabs.indexOf(existing) != -1:
             self.tabs.setCurrentWidget(existing)
             self._reveal_tabs()
             return
-        panel = ViewerWindow(path, library=self)
+        try:
+            panel = ViewerWindow(path, library=self)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Ouverture impossible",
+                f"Le document n'a pas pu être ouvert :\n{os.path.basename(path)}"
+                f"\n\n{e}"
+            )
+            return
         idx = self.tabs.addTab(panel, panel.tab_title())
         self.tabs.setTabToolTip(idx, path)
         self._open_tabs[path] = panel
         panel.titleChanged.connect(lambda pn=panel: self._update_tab_title(pn))
+        panel.pathChanged.connect(self._on_panel_path_changed)
         self.tabs.setCurrentIndex(idx)
         self._reveal_tabs()
 
@@ -961,8 +1007,35 @@ class LibraryWindow(QMainWindow):
         if idx != -1:
             self.tabs.setTabText(idx, panel.tab_title())
 
-    def _close_tab(self, index: int):
+    def _confirm_discard(self, panel) -> bool:
+        """Propose d'enregistrer un document modifié avant de le fermer.
+        Renvoie False si l'utilisateur renonce à fermer."""
+        if not getattr(panel, "_dirty", False):
+            return True
+        self.tabs.setCurrentWidget(panel)
+        name = os.path.basename(getattr(panel, "path", "") or "document")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Modifications non enregistrées")
+        box.setText(f"« {name} » a été modifié.\n\nEnregistrer les modifications "
+                    "avant de fermer ?")
+        btn_save = box.addButton("Enregistrer…", QMessageBox.AcceptRole)
+        btn_drop = box.addButton("Ne pas enregistrer", QMessageBox.DestructiveRole)
+        box.addButton("Annuler", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_save)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is btn_drop:
+            return True
+        if clicked is btn_save:
+            panel.save_as()
+            return not panel._dirty          # enregistrement annulé ou échoué
+        return False
+
+    def _close_tab(self, index: int) -> bool:
         panel = self.tabs.widget(index)
+        if not self._confirm_discard(panel):
+            return False
         closed_path = getattr(panel, "path", None)
         # retire l'entrée du dictionnaire
         for k, v in list(self._open_tabs.items()):
@@ -981,6 +1054,29 @@ class LibraryWindow(QMainWindow):
                 self._selection = [closed_path]
                 self._refresh_badges()
                 self.scroll.ensureWidgetVisible(self._cards[closed_path])
+        return True
+
+    def _on_panel_path_changed(self, old: str, new: str):
+        """Une visionneuse a été enregistrée sous un autre nom : l'onglet suit."""
+        panel = self._open_tabs.pop(norm_path(old), None)
+        if panel is not None:
+            self._open_tabs[norm_path(new)] = panel
+            idx = self.tabs.indexOf(panel)
+            if idx != -1:
+                self.tabs.setTabToolTip(idx, new)
+
+    def closeEvent(self, event):
+        """Ne ferme pas l'application sur des modifications non enregistrées."""
+        for index in range(self.tabs.count()):
+            if not self._confirm_discard(self.tabs.widget(index)):
+                event.ignore()
+                return
+        for index in range(self.tabs.count()):
+            try:
+                self.tabs.widget(index).close()
+            except Exception:
+                pass
+        super().closeEvent(event)
 
     def _tab_context_menu(self, pos):
         bar = self.tabs.tabBar()
@@ -998,7 +1094,8 @@ class LibraryWindow(QMainWindow):
 
     def _close_all_tabs(self):
         while self.tabs.count():
-            self._close_tab(0)
+            if not self._close_tab(0):
+                break
 
     def _on_tab_changed(self, index: int):
         """Synchronise la sélection visuelle à gauche avec l'onglet affiché."""
@@ -1014,18 +1111,21 @@ class LibraryWindow(QMainWindow):
         if path and path in self._cards:
             self.scroll.ensureWidgetVisible(self._cards[path])
 
-    def _close_tab_for_path(self, path: str):
-        """Ferme l'onglet (et libère le fichier) si ce document est ouvert."""
+    def _close_tab_for_path(self, path: str) -> bool:
+        """Ferme l'onglet (et libère le fichier) si ce document est ouvert.
+        Renvoie False si l'utilisateur a renoncé à fermer un document modifié."""
         panel = self._open_tabs.get(path)
         if panel is not None:
             idx = self.tabs.indexOf(panel)
             if idx != -1:
-                self._close_tab(idx)
+                return self._close_tab(idx)
+        return True
 
     def notify_new_file(self, path: str):
         """Appelé par la visionneuse après une sauvegarde/split/OCR.
         Ajoute le document à la bibliothèque, ou rafraîchit sa vignette s'il
         y figure déjà (enregistrement sous le même nom)."""
+        path = norm_path(path)
         if path in self._cards:
             self.refresh_file(path)
         else:
@@ -1033,13 +1133,14 @@ class LibraryWindow(QMainWindow):
 
     def refresh_file(self, path: str):
         """Met à jour la vignette et le nombre de pages d'un document existant."""
-        card = self._cards.get(path)
+        card = self._cards.get(norm_path(path))
         if card:
             card.reload()
             self.statusBar().showMessage(f"Vignette mise à jour : {os.path.basename(path)}")
 
     def notify_removed_file(self, path: str):
         """Retire de la bibliothèque un fichier source supprimé."""
+        path = norm_path(path)
         # ferme d'abord l'onglet ouvert sur ce fichier (libère le verrou)
         self._close_tab_for_path(path)
         card = self._cards.pop(path, None)
@@ -1078,8 +1179,8 @@ class LibraryWindow(QMainWindow):
             QMessageBox.question(
                 self, "OCR",
                 "Remplacer le(s) fichier(s) original(aux) par leur version cherchable (OCR) ?\n\n"
-                "Oui : ecrase les fichiers.\n"
-                "Non : cree des copies suffixees _ocr.",
+                "Oui : écrase les fichiers.\n"
+                "Non : crée des copies suffixées _ocr.",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
             ) == QMessageBox.Yes
         )
@@ -1111,9 +1212,12 @@ class LibraryWindow(QMainWindow):
         for out in outputs:
             self.notify_new_file(out)
         self.clear_selection()
+        worker = getattr(self, "_ocr_worker", None)
+        cancelled = worker is not None and worker.isInterruptionRequested()
         QMessageBox.information(
-            self, "OCR terminé",
+            self, "OCR interrompu" if cancelled else "OCR terminé",
             f"{len(outputs)} document(s) cherchable(s) créé(s) et compressé(s)."
+            + (" Les documents restants n'ont pas été traités." if cancelled else "")
         )
 
     def _on_ocr_failed(self, msg):
@@ -1145,7 +1249,8 @@ class LibraryWindow(QMainWindow):
             # remplacer, et l'onglet afficherait de toute façon l'ancienne
             # version.
             for path in paths:
-                self._close_tab_for_path(path)
+                if not self._close_tab_for_path(path):
+                    return                    # modifications à conserver
 
         self._opt_progress = QProgressDialog(
             "Préparation…", "Annuler", 0, len(paths), self
@@ -1306,7 +1411,8 @@ class LibraryWindow(QMainWindow):
                 if os.path.abspath(p) == os.path.abspath(out_path):
                     continue
                 # ferme l'onglet ouvert sur ce fichier (sinon suppression bloquée)
-                self._close_tab_for_path(p)
+                if not self._close_tab_for_path(p):
+                    continue                  # modifications à conserver
                 try:
                     os.remove(p)
                 except OSError:

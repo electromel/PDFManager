@@ -26,6 +26,10 @@ import fitz  # PyMuPDF
 
 DEFAULT_LANGS = ["eng", "fra"]
 
+
+class OcrCancelled(Exception):
+    """L'utilisateur a interrompu l'OCR : aucun fichier de sortie n'est écrit."""
+
 _TESSDATA_URLS = [
     "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/{lang}.traineddata",
     "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/{lang}.traineddata",
@@ -70,7 +74,9 @@ def _find_tesseract() -> Optional[str]:
 
 def is_available() -> bool:
     try:
-        import pytesseract  # noqa: F401
+        import importlib.util
+        if importlib.util.find_spec("pytesseract") is None:
+            return False
     except Exception:
         return False
     return _find_tesseract() is not None
@@ -268,9 +274,13 @@ def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
             continue
         fontsize = max(4.0, h * 0.85)
         try:
+            # Tesseract travaille sur l'image de la page affichée : on revient
+            # aux coordonnées internes (page pivotée) et on tourne le texte
+            # avec elle, sinon la couche cherchable est décalée.
             page.insert_text(
-                fitz.Point(x0, y0 + h * 0.85),
+                fitz.Point(x0, y0 + h * 0.85) * page.derotation_matrix,
                 txt, fontsize=fontsize, render_mode=3, fontname="helv",
+                rotate=page.rotation,
             )
         except Exception:
             continue
@@ -281,8 +291,12 @@ def ocr_document(
     out_path: str,
     zoom: float = 2.5,
     progress: Optional[Callable[[int, int, str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> str:
-    """OCR d'un PDF complet -> PDF cherchable compressé. Renvoie la langue."""
+    """OCR d'un PDF complet -> PDF cherchable compressé. Renvoie la langue.
+
+    `cancelled()` est interrogée entre deux pages : si elle renvoie True,
+    l'OCR s'arrête en levant `OcrCancelled` et `out_path` n'est pas écrit."""
     import pytesseract
     from pytesseract import Output
 
@@ -321,47 +335,56 @@ def ocr_document(
     base_str = "+".join(base)            # ex. "eng+fra" ou "eng"
     primary = base[0]                    # langue d'appui (eng si présent)
 
+    def check_cancel():
+        if cancelled is not None and cancelled():
+            raise OcrCancelled()
+
     doc = fitz.open(in_path)
-    total = doc.page_count
+    try:
+        total = doc.page_count
 
-    # 1) Détection de la langue.
-    if progress:
-        progress(0, total, "Détection de la langue…")
-    detected = None
-    for i in range(min(total, 3)):
-        img = _page_image(doc, i, zoom)
-        try:
-            sample = pytesseract.image_to_string(img, lang=base_str)
-        except Exception:
-            sample = ""
-        detected = _detect_language(sample)
-        if detected:
-            break
+        # 1) Détection de la langue.
+        if progress:
+            progress(0, total, "Détection de la langue…")
+        detected = None
+        for i in range(min(total, 3)):
+            check_cancel()
+            img = _page_image(doc, i, zoom)
+            try:
+                sample = pytesseract.image_to_string(img, lang=base_str)
+            except Exception:
+                sample = ""
+            detected = _detect_language(sample)
+            if detected:
+                break
 
-    if detected and detected not in DEFAULT_LANGS:
-        _prepare_langs(tess, [detected], progress)
-        if _available(work, [detected]):
-            lang_str = f"{detected}+{primary}"
-            detected_label = detected
+        if detected and detected not in DEFAULT_LANGS:
+            _prepare_langs(tess, [detected], progress)
+            if _available(work, [detected]):
+                lang_str = f"{detected}+{primary}"
+                detected_label = detected
+            else:
+                lang_str = base_str
+                detected_label = f"{base_str} (langue {detected} indisponible)"
         else:
             lang_str = base_str
-            detected_label = f"{base_str} (langue {detected} indisponible)"
-    else:
-        lang_str = base_str
-        detected_label = detected or f"{base_str} (par défaut)"
+            detected_label = detected or f"{base_str} (par défaut)"
 
-    # 2) OCR page par page + couche de texte.
-    for i in range(total):
-        if progress:
-            progress(i + 1, total, f"OCR page {i + 1}/{total}…")
-        page = doc[i]
-        img = _page_image(doc, i, zoom)
-        data = pytesseract.image_to_data(
-            img, lang=lang_str, output_type=Output.DICT
-        )
-        _insert_text_layer(page, data, zoom)
+        # 2) OCR page par page + couche de texte.
+        for i in range(total):
+            check_cancel()
+            if progress:
+                progress(i + 1, total, f"OCR page {i + 1}/{total}…")
+            page = doc[i]
+            img = _page_image(doc, i, zoom)
+            data = pytesseract.image_to_data(
+                img, lang=lang_str, output_type=Output.DICT
+            )
+            _insert_text_layer(page, data, zoom)
 
-    from . import pdf_ops
-    pdf_ops.save_compressed(doc, out_path)
-    doc.close()
+        check_cancel()
+        from . import pdf_ops
+        pdf_ops.save_compressed(doc, out_path)
+    finally:
+        doc.close()
     return detected_label
