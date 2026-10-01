@@ -1089,6 +1089,13 @@ class LibraryWindow(QMainWindow):
             if not self._confirm_discard(self.tabs.widget(index)):
                 event.ignore()
                 return
+        # Un traitement en arrière-plan détruit en cours de route fait planter
+        # l'application : on demande l'arrêt et on l'attend.
+        for name in ("_ocr_worker", "_opt_worker"):
+            worker = getattr(self, name, None)
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(15000)
         for index in range(self.tabs.count()):
             try:
                 self.tabs.widget(index).close()
