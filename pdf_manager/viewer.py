@@ -60,8 +60,8 @@ from typing import List, Optional
 import fitz
 from PySide6.QtCore import Qt, QMimeData, QPointF, QRect, QSize, QThread, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDrag, QKeySequence, QMouseEvent, QPainter,
-    QPainterPath, QPen, QPixmap, QPolygonF, QIcon,
+    QAction, QActionGroup, QColor, QDrag, QImage, QKeySequence, QMouseEvent,
+    QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QIcon,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QListWidget, QListWidgetItem, QListView,
@@ -171,6 +171,23 @@ def select_combo(box: QComboBox, value, missing_label: str = "",
         else:
             box.insertItem(0, missing_label, value)
     box.setCurrentIndex(0)
+
+
+def page_pixmap(page: "fitz.Page", width: Optional[int] = None,
+                max_size: Optional[int] = None) -> QPixmap:
+    """Rend une page en QPixmap, à une largeur donnée ou pour tenir dans un
+    carré de `max_size` px. Passe par QImage : bien plus rapide que de
+    réencoder la page en PNG pour la relire aussitôt."""
+    rect = page.rect
+    if width is not None:
+        zoom = width / max(1.0, rect.width)
+    else:
+        zoom = (max_size or 220) / max(1.0, rect.width, rect.height)
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    image = QImage(pix.samples, pix.width, pix.height, pix.stride,
+                   QImage.Format_RGB888)
+    # QImage pointe sur la mémoire du pixmap MuPDF : la copie est indispensable.
+    return QPixmap.fromImage(image.copy())
 
 
 def color_swatch(rgb, size: int = 18) -> QIcon:
@@ -1022,6 +1039,8 @@ class ViewerWindow(QMainWindow):
         self.cont_area.setFocusPolicy(Qt.ClickFocus)   # raccourcis Ctrl+C/X/V
         self.cont_inner = _ContColumn()
         self.cont_inner.pagesDropped.connect(self._move_pages)
+        self.cont_area.verticalScrollBar().valueChanged.connect(
+            lambda _v: self._schedule_render())
         self.cont_layout = QVBoxLayout(self.cont_inner)
         self.cont_layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.cont_area.setWidget(self.cont_inner)
@@ -1407,20 +1426,42 @@ class ViewerWindow(QMainWindow):
 
     # -------------------------------------------------------- Vues --
     def _load_thumbnails(self):
+        """Liste des vignettes. Les pages sont créées d'un coup (cases vides) et
+        dessinées par petits lots : un document de plusieurs centaines de pages
+        n'immobilise plus la fenêtre à l'ouverture ni après chaque modification."""
         size = int(PAGE_THUMB * self._zoom)
         self.page_list.setIconSize(QSize(size, size))
         self.page_list.clear()
+        blank = QPixmap(size, size)
+        blank.fill(Qt.transparent)
+        blank_icon = QIcon(blank)
+        items = []
         for idx in range(self.doc.page_count):
-            png = pdf_ops.render_page_to_png(self.doc, idx, max_size=size)
-            pix = QPixmap()
-            pix.loadFromData(png)
-            item = QListWidgetItem(QIcon(pix), f"Page {idx + 1}")
+            item = QListWidgetItem(blank_icon, f"Page {idx + 1}")
             item.setData(Qt.UserRole, idx)
             item.setTextAlignment(Qt.AlignHCenter)
             self.page_list.addItem(item)
+            items.append(item)
+        self._thumb_gen = getattr(self, "_thumb_gen", 0) + 1
+        QTimer.singleShot(0, lambda g=self._thumb_gen: self._fill_thumbs(g, items, 0))
         if self._insert_pos is not None and self._insert_pos > self.doc.page_count:
             self._insert_pos = None
         self.page_list.set_insert_marker(self._insert_pos)
+
+    def _fill_thumbs(self, gen: int, items, start: int, batch: int = 6):
+        """Dessine `batch` vignettes puis rend la main à la boucle d'évènements."""
+        if gen != self._thumb_gen or self.doc.is_closed:
+            return                       # liste reconstruite entre-temps
+        size = int(PAGE_THUMB * self._zoom)
+        for item in items[start:start + batch]:
+            idx = item.data(Qt.UserRole)
+            try:
+                item.setIcon(QIcon(page_pixmap(self.doc[idx], max_size=size)))
+            except Exception:
+                pass
+        if start + batch < len(items):
+            QTimer.singleShot(
+                0, lambda: self._fill_thumbs(gen, items, start + batch))
 
     def _build_continuous(self):
         while self.cont_layout.count():
@@ -1437,15 +1478,14 @@ class ViewerWindow(QMainWindow):
         for idx in range(self.doc.page_count):
             self.cont_layout.addWidget(self._make_gap(idx, width))
             page = self.doc[idx]
-            z = width / max(1.0, page.rect.width)
-            pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
-            qpix = QPixmap()
-            qpix.loadFromData(pix.tobytes("png"))
             lbl = _ContPage(idx, tool=lambda: self._tool,
                             drag_set=self._drag_set,
                             selector=self._live_selection,
                             picker=self._pick_at)
-            lbl.setPixmap(qpix)
+            # La page n'est dessinée que lorsqu'elle approche de l'écran ; en
+            # attendant, la case réserve sa place (14 px = marges et bordure).
+            height = int(width * page.rect.height / max(1.0, page.rect.width))
+            lbl.setMinimumSize(width + 14, height + 14)
             lbl.set_selected(idx in selected)
             lbl.clicked.connect(self._toggle_page_selection)
             lbl.toolUsed.connect(self._on_tool_used)
@@ -1459,6 +1499,47 @@ class ViewerWindow(QMainWindow):
             self.cont_layout.addWidget(
                 self._make_gap(self.doc.page_count, width))
         self.cont_inner.set_gaps(self._cont_gaps)
+        self._schedule_render()
+
+    def _schedule_render(self):
+        """Demande un (re)dessin des pages visibles, groupé pour ne pas le
+        refaire à chaque cran de molette."""
+        if getattr(self, "_render_pending", False):
+            return
+        self._render_pending = True
+        QTimer.singleShot(15, self._render_visible)
+
+    def _render_visible(self):
+        """Dessine les pages proches de la zone visible et libère les autres :
+        la mémoire reste bornée quelle que soit la taille du document."""
+        self._render_pending = False
+        if self.doc.is_closed or not getattr(self, "_cont_pages", None):
+            return
+        self.cont_layout.activate()
+        view_h = max(1, self.cont_area.viewport().height())
+        top = self.cont_area.verticalScrollBar().value()
+        low, high = top - view_h, top + 2 * view_h
+        width = int(CONT_BASE * self._zoom)
+        for idx, lbl in self._cont_pages:
+            near = lbl.y() + lbl.height() >= low and lbl.y() <= high
+            pix = lbl.pixmap()
+            rendered = pix is not None and not pix.isNull()
+            if near and not rendered:
+                try:
+                    lbl.setPixmap(page_pixmap(self.doc[idx], width=width))
+                except Exception:
+                    pass
+            elif not near and rendered:
+                lbl.setPixmap(QPixmap())
+        self._refresh_overlays()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_render()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_render()
 
     def _make_gap(self, position: int, width: int) -> _InsertGap:
         gap = _InsertGap(position, width)
@@ -2252,21 +2333,15 @@ class ViewerWindow(QMainWindow):
         """Re-rend une seule page (vue continue + vignette) après annotation."""
         for i, lbl in getattr(self, "_cont_pages", []):
             if i == idx:
-                page = self.doc[idx]
-                width = int(CONT_BASE * self._zoom)
-                z = width / max(1.0, page.rect.width)
-                pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
-                qpix = QPixmap()
-                qpix.loadFromData(pix.tobytes("png"))
-                lbl.setPixmap(qpix)
+                pix = lbl.pixmap()
+                if pix is not None and not pix.isNull():   # sinon : rendu différé
+                    width = int(CONT_BASE * self._zoom)
+                    lbl.setPixmap(page_pixmap(self.doc[idx], width=width))
                 break
         item = self._item_for_index(idx)
         if item is not None:
             size = int(PAGE_THUMB * self._zoom)
-            png = pdf_ops.render_page_to_png(self.doc, idx, max_size=size)
-            pm = QPixmap()
-            pm.loadFromData(png)
-            item.setIcon(QIcon(pm))
+            item.setIcon(QIcon(page_pixmap(self.doc[idx], max_size=size)))
 
     # ------------------------------------------- Effacement d'annotations --
     def _clear_annots(self, indices, family: str, label: str, scope: str = ""):

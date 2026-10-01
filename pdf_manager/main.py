@@ -79,8 +79,7 @@ def _install_excepthook() -> None:
         try:
             from PySide6.QtWidgets import QMessageBox
             box = QMessageBox(QMessageBox.Critical, "Erreur inattendue",
-                              f"Une erreur est survenue :
-{exc}")
+                              f"Une erreur est survenue :\n{exc}")
             box.setDetailedText(detail)
             box.exec()
         except Exception:
