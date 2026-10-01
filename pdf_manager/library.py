@@ -17,7 +17,7 @@ import os
 import time
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal, QSize, QThread
+from PySide6.QtCore import Qt, Signal, QSize, QThread, QTimer
 from PySide6.QtGui import QAction, QPixmap, QFont, QKeySequence
 from PySide6.QtWidgets import (
     QFrame, QLabel, QVBoxLayout, QWidget, QScrollArea, QMainWindow,
@@ -471,13 +471,7 @@ class PdfCard(QFrame):
         self.thumb.setFixedHeight(THUMB_MAX + 16)
         self.thumb.setStyleSheet(
             "background:#F4F5F8;border:1px solid #D5D9E2;border-radius:0;")
-        png = pdf_ops.render_first_page_png(path, max_size=THUMB_MAX)
-        if png:
-            pix = QPixmap()
-            pix.loadFromData(png)
-            self.thumb.setPixmap(pix)
-        else:
-            self.thumb.setText("PDF illisible")
+        self.thumb.setText("…")
         layout.addWidget(self.thumb)
 
         # Badge de sélection (au-dessus de la vignette)
@@ -504,9 +498,8 @@ class PdfCard(QFrame):
         self.name_label.setFont(f)
         layout.addWidget(self.name_label)
 
-        # Nombre de pages
-        n = pdf_ops.page_count(path)
-        self.pages_label = QLabel(f"{n} page(s)")
+        # Nombre de pages (renseigné avec la vignette, voir `load`)
+        self.pages_label = QLabel("")
         self.pages_label.setAlignment(Qt.AlignCenter)
         self.pages_label.setStyleSheet(
             "color:#8F99AD;font-family:Consolas,monospace;font-size:10px;"
@@ -558,18 +551,29 @@ class PdfCard(QFrame):
             self._active = active
             self._apply_style()
 
-    def reload(self):
-        """Recharge la vignette et le nombre de pages depuis le fichier (après
-        une modification enregistrée sous le même nom)."""
-        png = pdf_ops.render_first_page_png(self.path, max_size=THUMB_MAX)
+    def load(self):
+        """Dessine la vignette et compte les pages. Séparé du constructeur :
+        la bibliothèque les charge une par une, sans figer la fenêtre."""
+        locked = pdf_ops.is_password_protected(self.path)
+        png = None if locked else pdf_ops.render_first_page_png(
+            self.path, max_size=THUMB_MAX)
         if png:
             pix = QPixmap()
             pix.loadFromData(png)
             self.thumb.setPixmap(pix)
         else:
-            self.thumb.setText("PDF illisible")
-        n = pdf_ops.page_count(self.path)
-        self.pages_label.setText(f"{n} page(s)")
+            self.thumb.setPixmap(QPixmap())
+            self.thumb.setText("🔒 Protégé par mot de passe" if locked
+                               else "PDF illisible")
+        if locked:
+            self.pages_label.setText("protégé")
+        else:
+            self.pages_label.setText(f"{pdf_ops.page_count(self.path)} page(s)")
+
+    def reload(self):
+        """Recharge la vignette et le nombre de pages depuis le fichier (après
+        une modification enregistrée sous le même nom)."""
+        self.load()
 
     def set_selected_number(self, number: Optional[int]):
         self._selected_number = number
@@ -607,6 +611,7 @@ class LibraryWindow(QMainWindow):
         self._order: List[str] = []          # ordre d'ajout
         self._selection: List[str] = []      # ordre de sélection (numérotation)
         self._open_tabs: dict = {}           # path -> panneau visionneuse (onglet)
+        self._thumb_queue: List[PdfCard] = []   # vignettes restant à dessiner
 
         self._build_toolbar()
 
@@ -752,12 +757,25 @@ class LibraryWindow(QMainWindow):
             self.flow.addWidget(card)
             self._cards[p] = card
             self._order.append(p)
+            self._thumb_queue.append(card)
             added += 1
         if added:
             self._relayout_sorted()
         self._update_empty_hint()
         if added:
             self.statusBar().showMessage(f"{added} document(s) ajouté(s)")
+            QTimer.singleShot(0, self._load_next_thumb)
+
+    def _load_next_thumb(self):
+        """Dessine une vignette puis rend la main : l'ajout de nombreux PDF
+        ne fige plus la fenêtre."""
+        while self._thumb_queue:
+            card = self._thumb_queue.pop(0)
+            if self._cards.get(card.path) is card:     # pas retirée entre-temps
+                card.load()
+                break
+        if self._thumb_queue:
+            QTimer.singleShot(0, self._load_next_thumb)
 
     def _relayout_sorted(self):
         """Ordonne les cartes par nom de fichier (insensible à la casse)."""

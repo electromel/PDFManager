@@ -68,7 +68,7 @@ from PySide6.QtWidgets import (
     QToolBar, QFileDialog, QMessageBox, QStackedWidget, QScrollArea, QWidget,
     QVBoxLayout, QLabel, QMenu, QProgressDialog, QComboBox, QToolButton,
     QButtonGroup, QFrame, QHBoxLayout, QDialog, QDialogButtonBox, QFormLayout,
-    QPlainTextEdit, QCheckBox,
+    QPlainTextEdit, QCheckBox, QInputDialog, QLineEdit,
 )
 
 from . import pdf_ops, ocr, icons, printing
@@ -993,7 +993,7 @@ class ViewerWindow(QMainWindow):
         super().__init__()
         self.path = path
         self.library = library
-        self.doc = fitz.open(path)        # document de travail (édité en mémoire)
+        self.doc = self._open_document(path)   # document de travail (en mémoire)
         self._zoom = 1.0
         self._dirty = False
         self._insert_pos: Optional[int] = None   # point d'insertion du collage
@@ -1050,6 +1050,27 @@ class ViewerWindow(QMainWindow):
         self._build_continuous()
         self.stack.setCurrentWidget(self.cont_area)
         self._update_status()
+
+    def _open_document(self, path: str) -> "fitz.Document":
+        """Ouvre le PDF, en demandant le mot de passe s'il est protégé.
+        Lève une exception si l'utilisateur renonce ou se trompe 3 fois."""
+        doc = fitz.open(path)
+        if doc.needs_pass:
+            granted = False
+            for _attempt in range(3):
+                pwd, ok = QInputDialog.getText(
+                    self, "Document protégé",
+                    f"« {os.path.basename(path)} » est protégé.\n"
+                    "Mot de passe :", QLineEdit.Password)
+                if not ok:
+                    break
+                if doc.authenticate(pwd):
+                    granted = True
+                    break
+            if not granted:
+                doc.close()
+                raise ValueError("Mot de passe manquant ou incorrect.")
+        return doc
 
     # ----------------------------------------------------------------- UI --
     @property

@@ -52,9 +52,20 @@ def render_first_page_png(path: str, max_size: int = 220) -> Optional[bytes]:
 def page_count(path: str) -> int:
     try:
         with fitz.open(path) as doc:
+            if doc.needs_pass:
+                return 0
             return doc.page_count
     except Exception:
         return 0
+
+
+def is_password_protected(path: str) -> bool:
+    """Vrai si le PDF demande un mot de passe pour être lu."""
+    try:
+        with fitz.open(path) as doc:
+            return bool(doc.needs_pass)
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- #
