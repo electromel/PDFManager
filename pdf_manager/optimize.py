@@ -16,6 +16,7 @@ Ce module ne connaît pas Qt ; l'interface vit dans library.py.
 
 from __future__ import annotations
 
+import gc
 import os
 import time
 from typing import Callable, Dict, List, Optional, Sequence
@@ -773,6 +774,7 @@ def optimize_file(
         _mark(result, "write", "original conservé")
         return _finish(result, clean, size_after)
 
+    gc.collect()      # libère le fichier source (voir pdf_ops.release_document)
     if not safe_replace(best, target):
         _discard(tmp_base)
         _discard(tmp_image)

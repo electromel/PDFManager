@@ -9,6 +9,7 @@ autonome qui sait rendre, fusionner, découper et compresser les PDF.
 
 from __future__ import annotations
 
+import gc
 import os
 from typing import List, Sequence, Optional
 
@@ -47,6 +48,20 @@ def render_first_page_png(path: str, max_size: int = 220) -> Optional[bytes]:
             return render_page_to_png(doc, 0, max_size=max_size)
     except Exception:
         return None
+
+
+def release_document(doc: "fitz.Document") -> None:
+    """Ferme un document ET libère son fichier.
+
+    Les annotations supprimées laissent des références circulaires qui
+    retiennent le fichier ouvert (donc verrouillé sous Windows) jusqu'au
+    prochain passage du ramasse-miettes : sans ce `gc.collect`, remplacer ou
+    supprimer le fichier juste après échoue de façon aléatoire."""
+    try:
+        doc.close()
+    except Exception:
+        pass
+    gc.collect()
 
 
 def page_count(path: str) -> int:

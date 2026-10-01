@@ -313,9 +313,10 @@ class _ContColumn(QWidget):
     réorganisation par glisser-déposer."""
     pagesDropped = Signal(list, int)        # (indices source, position de dépôt)
 
-    def __init__(self):
+    def __init__(self, owner: str = ""):
         super().__init__()
         self.setAcceptDrops(True)
+        self.owner = owner                 # identité de la visionneuse (voir _ContPage)
         self._gaps: List[_InsertGap] = []
 
     def set_gaps(self, gaps):
@@ -334,14 +335,20 @@ class _ContColumn(QWidget):
             g.set_drop_target(False)
             g.set_drag_hint(False)
 
+    def _is_ours(self, event) -> bool:
+        if not event.mimeData().hasFormat(_MIME_PAGES):
+            return False
+        raw = bytes(event.mimeData().data(_MIME_PAGES)).decode("ascii", "replace")
+        return raw.partition(":")[0] == self.owner
+
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat(_MIME_PAGES):
+        if self._is_ours(event):
             for g in self._gaps:
                 g.set_drag_hint(True)
             event.acceptProposedAction()
 
     def dragMoveEvent(self, event):
-        if not event.mimeData().hasFormat(_MIME_PAGES):
+        if not self._is_ours(event):
             return
         target = self._nearest_gap(event.position().y())
         for g in self._gaps:
@@ -352,7 +359,7 @@ class _ContColumn(QWidget):
         self._clear_drop_marks()
 
     def dropEvent(self, event):
-        if not event.mimeData().hasFormat(_MIME_PAGES):
+        if not self._is_ours(event):
             return
         target = self._nearest_gap(event.position().y())
         self._clear_drop_marks()
@@ -360,7 +367,10 @@ class _ContColumn(QWidget):
             return
         try:
             raw = bytes(event.mimeData().data(_MIME_PAGES)).decode("ascii")
-            indices = [int(x) for x in raw.split(",")]
+            token, _, data = raw.partition(":")
+            if token != self.owner:
+                return          # glisser venu d'un autre document : ses indices n'ont aucun sens ici
+            indices = [int(x) for x in data.split(",")]
         except ValueError:
             return
         event.acceptProposedAction()
@@ -378,9 +388,10 @@ class _ContPage(QLabel):
     doubleClicked = Signal(int, object)     # (page, position en coords label)
 
     def __init__(self, index: int, tool=lambda: None, drag_set=None,
-                 selector=None, picker=None):
+                 selector=None, picker=None, owner: str = ""):
         super().__init__()
         self._index = index
+        self._owner = owner
         self._sel = False
         self._tool = tool                  # callable -> outil actif (ou None)
         self._drag_set = drag_set or (lambda i: [i])   # callable -> indices à déplacer
@@ -630,8 +641,10 @@ class _ContPage(QLabel):
             return
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(_MIME_PAGES,
-                     ",".join(str(i) for i in indices).encode("ascii"))
+        # Signé par la visionneuse d'origine : un dépôt dans un autre onglet,
+        # où ces numéros désignent d'autres pages, est refusé.
+        payload = f"{self._owner}:" + ",".join(str(i) for i in indices)
+        mime.setData(_MIME_PAGES, payload.encode("ascii"))
         drag.setMimeData(mime)
         pm = self.pixmap()
         if pm is not None and not pm.isNull():
@@ -1037,7 +1050,7 @@ class ViewerWindow(QMainWindow):
         self.cont_area = QScrollArea()
         self.cont_area.setWidgetResizable(True)
         self.cont_area.setFocusPolicy(Qt.ClickFocus)   # raccourcis Ctrl+C/X/V
-        self.cont_inner = _ContColumn()
+        self.cont_inner = _ContColumn(owner=str(id(self)))
         self.cont_inner.pagesDropped.connect(self._move_pages)
         self.cont_area.verticalScrollBar().valueChanged.connect(
             lambda _v: self._schedule_render())
@@ -1502,7 +1515,7 @@ class ViewerWindow(QMainWindow):
             lbl = _ContPage(idx, tool=lambda: self._tool,
                             drag_set=self._drag_set,
                             selector=self._live_selection,
-                            picker=self._pick_at)
+                            picker=self._pick_at, owner=str(id(self)))
             # La page n'est dessinée que lorsqu'elle approche de l'écran ; en
             # attendant, la case réserve sa place (14 px = marges et bordure).
             height = int(width * page.rect.height / max(1.0, page.rect.width))
@@ -2690,10 +2703,7 @@ class ViewerWindow(QMainWindow):
 
         # 2) On libere notre verrou si on ecrase le fichier en cours.
         if overwrite_current:
-            try:
-                self.doc.close()
-            except Exception:
-                pass
+            pdf_ops.release_document(self.doc)
 
         # 3) Remplacement robuste (re-essais en cas de verrou transitoire).
         ok, err = self._safe_replace(tmp, out_path)
@@ -2833,10 +2843,7 @@ class ViewerWindow(QMainWindow):
 
         overwrite_current = os.path.abspath(final) == os.path.abspath(self.path)
         if overwrite_current:
-            try:
-                self.doc.close()
-            except Exception:
-                pass
+            pdf_ops.release_document(self.doc)
         ok, err = self._safe_replace(out_tmp, final)
         if not ok:
             self._safe_remove(out_tmp)
@@ -2879,9 +2886,6 @@ class ViewerWindow(QMainWindow):
 
     # ----------------------------------------------------------- Cycle --
     def closeEvent(self, event):
-        try:
-            if self.doc:
-                self.doc.close()
-        except Exception:
-            pass
+        if self.doc:
+            pdf_ops.release_document(self.doc)
         super().closeEvent(event)
