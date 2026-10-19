@@ -7,7 +7,8 @@ REM ===================================================================
 setlocal
 cd /d "%~dp0"
 
-set "OUTDIR=%CD%\dist"
+REM Sortie toujours dans le dossier du depot principal (meme depuis un worktree)
+set "OUTDIR=C:\Users\reyna\OneDrive\Documents\Claude\PDFManager\dist"
 set "WORKDIR=%TEMP%\GPDF_build"
 REM PyInstaller genere d'abord dans un dossier LOCAL (hors OneDrive) : ecrire
 REM directement dans dist\ (synchronise) peut produire un exe incomplet
@@ -51,6 +52,8 @@ if errorlevel 1 goto err_deps
 echo.
 echo [3/4] Generation de l'executable avec PyInstaller (dossier local)...
 if exist "%STAGEDIR%\PDFManager" rmdir /S /Q "%STAGEDIR%\PDFManager" >nul 2>&1
+REM Date de build affichee dans la barre de titre (fichier genere, non versionne)
+powershell -NoProfile -Command "'BUILD_DATE = \"' + (Get-Date -Format 'dd/MM/yyyy HH:mm') + '\"' | Set-Content -Encoding ASCII 'pdf_manager\_build_info.py'"
 pyinstaller "%CD%\run.py" --name PDFManager --onedir --windowed --noconfirm --clean --icon "%CD%\assets\app_icon.ico" --distpath "%STAGEDIR%" --workpath "%WORKDIR%" --specpath "%WORKDIR%" --add-data "%CD%\tesseract;tesseract" --add-data "%CD%\tessdata;tessdata" --add-data "%CD%\assets;assets" --collect-all PySide6 --collect-submodules fitz
 if errorlevel 1 goto err_build
 

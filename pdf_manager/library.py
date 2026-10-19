@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from . import pdf_ops, ocr, optimize, printing
 from .flowlayout import FlowLayout
 from . import icons
+from . import __version__, BUILD_DATE
 
 THUMB_MAX = 260
 CARD_W = 300
@@ -591,7 +592,9 @@ class PdfCard(QFrame):
 class LibraryWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PDF Manager")
+        self.setWindowTitle(
+            f"PDF Manager — v{__version__}" + (f" — build du {BUILD_DATE}" if BUILD_DATE else "")
+        )
         # Assez large pour que la barre d'outils de la visionneuse (moitié
         # droite de la fenêtre) montre ses outils sans repli.
         self.resize(1280, 800)

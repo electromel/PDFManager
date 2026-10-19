@@ -48,3 +48,6 @@ thumbnails/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Genere par build.bat
+pdf_manager/_build_info.py
