@@ -689,7 +689,8 @@ class LibraryWindow(QMainWindow):
         tb.addSeparator()
 
         self.act_select_all = QAction(icons.icon("check"), "Tout sélectionner", self)
-        self.act_select_all.setToolTip("Tout sélectionner / désélectionner")
+        self.act_select_all.setToolTip("Tout sélectionner / désélectionner  (Ctrl+A)")
+        self.act_select_all.setShortcut(QKeySequence.SelectAll)
         self.act_select_all.triggered.connect(self.toggle_select_all)
         tb.addAction(self.act_select_all)
 
