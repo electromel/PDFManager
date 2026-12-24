@@ -1,0 +1,388 @@
+"""Socle commun des tests : fabrique de PDF et interface pilotée sans écran.
+
+Rien ici ne touche aux données de l'utilisateur : chaque test travaille dans un
+dossier temporaire, et le dossier de données de l'application est redirigé.
+"""
+
+from __future__ import annotations
+
+import atexit
+import gc
+import os
+import shutil
+import sys
+import tempfile
+import time
+import traceback
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+# À fixer avant tout import de Qt : aucune fenêtre ne s'affiche.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+_DATA_DIR = tempfile.mkdtemp(prefix="pdfm_tests_")
+os.environ["LOCALAPPDATA"] = _DATA_DIR
+atexit.register(shutil.rmtree, _DATA_DIR, ignore_errors=True)
+
+import fitz  # noqa: E402
+
+PASSWORD = "secret"
+
+
+def known_defect(code: str):
+    """Défaut relevé par l'audit et pas encore corrigé.
+
+    Le test décrit le comportement voulu ; il échoue, comme prévu, jusqu'à la
+    correction. Il suffit alors de retirer ce marqueur.
+    """
+    def mark(test):
+        test.defect = code
+        return unittest.expectedFailure(test)
+    return mark
+
+
+# --------------------------------------------------------------------------- #
+#  Fabrique de PDF
+# --------------------------------------------------------------------------- #
+def make_pdf(path: str, pages: int = 3, text: str = "Page {n} hello world") -> str:
+    """Document simple : une ligne de texte par page."""
+    doc = fitz.open()
+    for number in range(1, pages + 1):
+        doc.new_page().insert_text((72, 72), text.format(n=number), fontsize=14)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def make_rich_pdf(path: str, pages: int = 3) -> str:
+    """Document qui porte tout ce qu'un enregistrement pourrait perdre :
+    signets, liens, champs, pièce jointe, métadonnées, étiquettes de page."""
+    doc = fitz.open()
+    for number in range(1, pages + 1):
+        doc.new_page().insert_text((72, 72), f"Chapitre {number}", fontsize=14)
+    doc.set_toc([[1, f"Chapitre {n}", n] for n in range(1, pages + 1)])
+    page = doc[0]
+    page.insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(72, 100, 200, 120),
+                      "page": pages - 1, "to": fitz.Point(0, 0)})
+    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(72, 130, 200, 150),
+                      "uri": "https://example.com"})
+    add_field(page, "nom", (72, 200, 300, 220), value="Dupont")
+    add_field(page, "accord", (72, 240, 90, 258), checkbox=True)
+    doc.embfile_add("note.txt", b"bonjour", filename="note.txt")
+    doc.set_metadata({"title": "Contrat 2026", "author": "Etude X"})
+    doc.set_page_labels([{"startpage": 0, "prefix": "A-", "style": "D",
+                          "firstpagenum": 1}])
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def add_field(page, name: str, rect, value: str = "", checkbox: bool = False):
+    widget = fitz.Widget()
+    widget.field_type = (fitz.PDF_WIDGET_TYPE_CHECKBOX if checkbox
+                         else fitz.PDF_WIDGET_TYPE_TEXT)
+    widget.field_name = name
+    widget.rect = fitz.Rect(rect)
+    if not checkbox:
+        widget.field_value = value
+    page.add_widget(widget)
+
+
+def make_encrypted(path: str, password: str = PASSWORD, pages: int = 1) -> str:
+    """Document qui demande un mot de passe à l'ouverture."""
+    doc = fitz.open()
+    for number in range(1, pages + 1):
+        doc.new_page().insert_text((72, 72), f"confidentiel {number}")
+    doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw=password,
+             owner_pw="proprietaire")
+    doc.close()
+    return path
+
+
+def make_restricted(path: str) -> str:
+    """Document lisible par tous, mais dont l'impression est interdite."""
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "relevé de compte")
+    doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="",
+             owner_pw="proprietaire", permissions=fitz.PDF_PERM_ACCESSIBILITY)
+    doc.close()
+    return path
+
+
+def make_signed(path: str) -> str:
+    """Document déclaré signé (indicateur SigFlags d'une vraie signature)."""
+    doc = fitz.open()
+    add_field(doc.new_page(), "nom", (72, 100, 300, 120), value="x")
+    doc.xref_set_key(doc.pdf_catalog(), "AcroForm/SigFlags", "3")
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def make_damaged(path: str, pages: int = 2) -> str:
+    """Document dont la table des objets est fausse : lisible après réparation."""
+    make_pdf(path, pages)
+    with open(path, "rb") as f:
+        raw = f.read()
+    with open(path, "wb") as f:
+        f.write(raw[:raw.rfind(b"startxref")] + b"startxref\n99999999\n%%EOF")
+    return path
+
+
+def make_scan(path: str, texts=("Le contrat est valable en Suisse",),
+              dpi: int = 150, rotation: int = 0, size: float = 16) -> str:
+    """Document numérisé : une image par page, aucune couche de texte.
+
+    Chaque élément de `texts` est le contenu d'une page (une ligne, ou
+    plusieurs séparées par des retours à la ligne)."""
+    doc = fitz.open()
+    for text in texts:
+        source = fitz.open()
+        page = source.new_page()
+        for row, line in enumerate(text.splitlines()):
+            page.insert_text((72, 100 + row * size * 1.6), line, fontsize=size)
+        image = page.get_pixmap(dpi=dpi)
+        page = doc.new_page()
+        page.insert_image(page.rect, pixmap=image)
+        page.set_rotation(rotation)
+        source.close()
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def describe(path: str, password: str = "") -> dict:
+    """Relève, dans le fichier, tout ce qu'un enregistrement doit conserver."""
+    with fitz.open(path) as doc:
+        locked = bool(doc.needs_pass)
+        if locked and not doc.authenticate(password):
+            return {"mot de passe": True, "chiffrement": True}
+        links = [link for page in doc for link in page.get_links()]
+        return {
+            "pages": doc.page_count,
+            "signets": len(doc.get_toc()),
+            "liens internes": sum(k["kind"] == fitz.LINK_GOTO for k in links),
+            "liens web": sum(k["kind"] == fitz.LINK_URI for k in links),
+            "champs": sum(1 for page in doc for _ in (page.widgets() or [])),
+            "pièces jointes": doc.embfile_count(),
+            "titre": doc.metadata.get("title"),
+            "étiquettes": len(doc.get_page_labels()),
+            "mot de passe": locked,
+            "chiffrement": bool(doc.metadata.get("encryption")),
+        }
+
+
+def page_texts(path: str) -> list:
+    with fitz.open(path) as doc:
+        return [page.get_text().strip() for page in doc]
+
+
+def added_texts(doc) -> list:
+    """Textes posés sur le document avec l'outil texte, page après page."""
+    return [annot.info["content"] for page in doc for annot in page.annots()
+            if annot.type[0] == fitz.PDF_ANNOT_FREE_TEXT]
+
+
+# --------------------------------------------------------------------------- #
+#  Cas de base : un dossier temporaire par test
+# --------------------------------------------------------------------------- #
+class FileCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="pdfm_")
+        self.dir = folder.name
+        # Les documents retiennent leur fichier jusqu'au ramasse-miettes.
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(gc.collect)
+
+    def path(self, name: str) -> str:
+        return os.path.join(self.dir, name)
+
+    def files(self) -> list:
+        return sorted(os.listdir(self.dir))
+
+
+# --------------------------------------------------------------------------- #
+#  Interface : application hors écran et boîtes de dialogue simulées
+# --------------------------------------------------------------------------- #
+class Dialogs:
+    """Répond aux boîtes de dialogue à la place de l'utilisateur.
+
+    `answers` associe le titre d'une boîte au bouton choisi ("Oui", "Non",
+    "Annuler" ou le libellé affiché). Une question à laquelle le test n'a pas
+    prévu de réponse fait échouer le test : l'interface a demandé quelque
+    chose d'inattendu. Tout ce qui s'affiche est consigné dans `log`.
+    """
+
+    def __init__(self):
+        self.log = []            # (genre, titre, texte)
+        self.answers = {}        # titre -> bouton
+        self.save_path = ""      # réponse à « Enregistrer sous »
+        self.open_paths = []     # réponse à « Ajouter des PDF »
+        self.inputs = []         # saisies successives (None : annuler)
+        self.menu = None         # entrée choisie dans un menu contextuel
+        self.forms = {}          # classe de dialogue -> fonction(dialogue)
+
+    def titles(self, *kinds) -> list:
+        return [title for kind, title, _text in self.log
+                if not kinds or kind in kinds]
+
+    def last(self) -> tuple:
+        return self.log[-1] if self.log else ("", "", "")
+
+    # ----------------------------------------------------- remplacements --
+    def patches(self) -> list:
+        from PySide6.QtWidgets import (
+            QDialog, QFileDialog, QInputDialog, QMenu, QMessageBox,
+        )
+        boxes = self
+        standard = {"Oui": QMessageBox.Yes, "Non": QMessageBox.No,
+                    "Annuler": QMessageBox.Cancel}
+
+        def question(parent, title, text, *args, **kwargs):
+            boxes.log.append(("question", title, text))
+            return standard[boxes._answer(title)]
+
+        def notice(kind):
+            def show(parent, title, text, *args, **kwargs):
+                boxes.log.append((kind, title, text))
+                return QMessageBox.Ok
+            return staticmethod(show)
+
+        def run_box(box):
+            title = box.windowTitle()
+            boxes.log.append(("box", title, box.text()))
+            wanted = boxes._answer(title)
+            for button in box.buttons():
+                if button.text() == wanted:
+                    button.click()
+                    return 0
+            raise AssertionError(
+                f"« {title} » n'a pas de bouton « {wanted} » : "
+                f"{[b.text() for b in box.buttons()]}")
+
+        def run_dialog(dialog, *args):
+            name = type(dialog).__name__
+            boxes.log.append(("dialog", dialog.windowTitle(), name))
+            form = boxes.forms.get(name)
+            result = form(dialog) if form else None
+            return QDialog.Accepted if result is None else result
+
+        class Menu(QMenu):
+            def exec(self, *args):
+                labels = [action.text() for action in self.actions()]
+                boxes.log.append(("menu", "", " | ".join(filter(None, labels))))
+                for action in self.actions():
+                    if boxes.menu and action.text().startswith(boxes.menu):
+                        return action if action.isEnabled() else None
+                return None
+
+        def read_text(*args, **kwargs):
+            boxes.log.append(("input", args[1], args[2]))
+            value = boxes.inputs.pop(0) if boxes.inputs else None
+            return (value or "", value is not None)
+
+        # PySide résout `QMenu.exec` en C++ sans regarder la classe Python :
+        # c'est donc la classe elle-même qui est remplacée, là où l'application
+        # l'a importée.
+        menus = [mock.patch.object(module, "QMenu", Menu)
+                 for name, module in list(sys.modules.items())
+                 if name.startswith("pdf_manager.") and hasattr(module, "QMenu")]
+        return menus + [
+            mock.patch.object(QMessageBox, "question", staticmethod(question)),
+            mock.patch.object(QMessageBox, "information", notice("information")),
+            mock.patch.object(QMessageBox, "warning", notice("warning")),
+            mock.patch.object(QMessageBox, "critical", notice("critical")),
+            mock.patch.object(QMessageBox, "exec", run_box),
+            mock.patch.object(QDialog, "exec", run_dialog),
+            mock.patch.object(QInputDialog, "getText", staticmethod(read_text)),
+            mock.patch.object(QFileDialog, "getSaveFileName", staticmethod(
+                lambda *a, **k: (boxes.save_path, ""))),
+            mock.patch.object(QFileDialog, "getOpenFileNames", staticmethod(
+                lambda *a, **k: (list(boxes.open_paths), ""))),
+        ]
+
+    def _answer(self, title: str) -> str:
+        if title not in self.answers:
+            raise AssertionError(f"question inattendue : « {title} »")
+        return self.answers[title]
+
+
+def application():
+    """L'unique QApplication du processus, réglée comme la vraie."""
+    from PySide6.QtWidgets import QApplication
+    from pdf_manager import library, main  # noqa: F401  (modules à simuler)
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(["tests"])
+        main.configure(app)
+    return app
+
+
+class QtCase(FileCase):
+    """Test de l'interface : fenêtres réelles, écran et réponses simulés."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = application()
+        self.dialogs = Dialogs()
+        self.errors = []
+        self._windows = []
+        for patcher in self.dialogs.patches():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        hook = mock.patch.object(sys, "excepthook", self._record_error)
+        hook.start()
+        self.addCleanup(hook.stop)
+        # Exécuté avant les autres nettoyages (ordre inverse d'ajout).
+        self.addCleanup(self._close_windows)
+
+    def _record_error(self, kind, error, trace):
+        self.errors.append("".join(traceback.format_exception(kind, error, trace)))
+
+    def _close_windows(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        self.dialogs.answers["Modifications non enregistrées"] = "Ne pas enregistrer"
+        for window in self._windows:
+            window.close()
+            window.deleteLater()
+        self._windows.clear()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
+        if self.errors:
+            self.fail("exception dans l'interface :\n" + "\n".join(self.errors))
+
+    # ------------------------------------------------------------ gestes --
+    def settle(self, ms: int = 40):
+        """Laisse l'interface traiter ses évènements et ses rendus différés."""
+        from PySide6.QtTest import QTest
+        QTest.qWait(ms)
+
+    def wait_until(self, condition, seconds: float = 30.0, what: str = ""):
+        end = time.monotonic() + seconds
+        while not condition():
+            if time.monotonic() > end:
+                self.fail(f"délai dépassé : {what or 'condition jamais remplie'}")
+            self.settle(20)
+
+    def library(self, *paths):
+        """Fenêtre principale, avec ces documents dans la bibliothèque."""
+        from pdf_manager.library import LibraryWindow
+        window = LibraryWindow()
+        self._windows.append(window)
+        window.show()
+        if paths:
+            window.add_paths(list(paths))
+        self.settle()
+        return window
+
+    def viewer(self, path: str, window=None):
+        """Ouvre un document dans un onglet et renvoie sa visionneuse."""
+        window = window or self.library()
+        window.open_files([path])
+        self.settle()
+        panel = window.tabs.currentWidget()
+        self.assertIsNotNone(panel, f"document non ouvert : {self.dialogs.log}")
+        return panel
