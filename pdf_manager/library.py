@@ -14,7 +14,6 @@ Fenêtre principale : la « bibliothèque » de PDF.
 from __future__ import annotations
 
 import os
-import time
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, Signal, QSize, QThread, QTimer
@@ -28,7 +27,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QHeaderView, QGridLayout,
 )
 
-from . import pdf_ops, ocr, optimize, printing
+from . import files, ocr, optimize, pdf_ops, printing
 from .flowlayout import FlowLayout
 from . import icons
 from . import __version__, BUILD_DATE
@@ -397,24 +396,16 @@ class MultiOcrWorker(QThread):
         super().__init__()
         self.paths = list(paths)
         self.replace = replace
-
-    @staticmethod
-    def _discard(path):
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+        # Retenu ici : Qt oublie la demande d'interruption dès que le fil finit.
+        self.cancelled = False
 
     @staticmethod
     def _safe_replace(src, dst):
-        for _ in range(6):
-            try:
-                os.replace(src, dst)
-                return True
-            except Exception:
-                time.sleep(0.3)
-        return False
+        try:
+            files.replace(src, dst)
+            return True
+        except OSError:
+            return False
 
     def run(self):
         try:
@@ -435,7 +426,7 @@ class MultiOcrWorker(QThread):
                         ocr.ocr_document(p, tmp, progress=cb,
                                          cancelled=self.isInterruptionRequested)
                     except BaseException:
-                        self._discard(tmp)
+                        files.discard(tmp)
                         raise
                     if self._safe_replace(tmp, p):
                         outputs.append(p)
@@ -457,6 +448,7 @@ class MultiOcrWorker(QThread):
             self.done.emit(outputs)
         except ocr.OcrCancelled:
             # Les documents déjà traités restent valables : on les signale.
+            self.cancelled = True
             self.done.emit(outputs)
         except Exception as e:
             self.failed.emit(str(e))
@@ -1118,6 +1110,7 @@ class LibraryWindow(QMainWindow):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
                 worker.wait(15000)
+        self._thumb_queue.clear()              # vignettes encore à dessiner
         for index in range(self.tabs.count()):
             try:
                 self.tabs.widget(index).close()
@@ -1259,8 +1252,7 @@ class LibraryWindow(QMainWindow):
         for out in outputs:
             self.notify_new_file(out)
         self.clear_selection()
-        worker = getattr(self, "_ocr_worker", None)
-        cancelled = worker is not None and worker.isInterruptionRequested()
+        cancelled = self._ocr_worker.cancelled
         QMessageBox.information(
             self, "OCR interrompu" if cancelled else "OCR terminé",
             f"{len(outputs)} document(s) cherchable(s) créé(s) et compressé(s)."

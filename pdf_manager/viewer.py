@@ -54,7 +54,6 @@ from __future__ import annotations
 import math
 import os
 import tempfile
-import time
 from typing import List, Optional
 
 import fitz
@@ -71,7 +70,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QCheckBox, QInputDialog, QLineEdit,
 )
 
-from . import pdf_ops, ocr, icons, printing
+from . import document, files, icons, ocr, pdf_ops, printing
 
 # Presse-papiers de pages, partagé par toutes les visionneuses : permet de
 # copier/couper des pages d'un document et de les coller dans le même
@@ -1006,6 +1005,7 @@ class ViewerWindow(QMainWindow):
         super().__init__()
         self.path = path
         self.library = library
+        self._password = ""                    # mot de passe saisi à l'ouverture
         self.doc = self._open_document(path)   # document de travail (en mémoire)
         self._zoom = 1.0
         self._dirty = False
@@ -1067,23 +1067,32 @@ class ViewerWindow(QMainWindow):
     def _open_document(self, path: str) -> "fitz.Document":
         """Ouvre le PDF, en demandant le mot de passe s'il est protégé.
         Lève une exception si l'utilisateur renonce ou se trompe 3 fois."""
-        doc = fitz.open(path)
-        if doc.needs_pass:
-            granted = False
-            for _attempt in range(3):
-                pwd, ok = QInputDialog.getText(
-                    self, "Document protégé",
-                    f"« {os.path.basename(path)} » est protégé.\n"
-                    "Mot de passe :", QLineEdit.Password)
-                if not ok:
-                    break
-                if doc.authenticate(pwd):
-                    granted = True
-                    break
-            if not granted:
-                doc.close()
-                raise ValueError("Mot de passe manquant ou incorrect.")
-        return doc
+        try:
+            return document.open_file(path)
+        except document.PasswordError:
+            pass
+        for _attempt in range(3):
+            password, ok = QInputDialog.getText(
+                self, "Document protégé",
+                f"« {os.path.basename(path)} » est protégé.\n"
+                "Mot de passe :", QLineEdit.Password)
+            if not ok:
+                break
+            try:
+                doc = document.open_file(path, password)
+            except document.PasswordError:
+                continue
+            self._password = password      # réutilisé pour rouvrir le document
+            return doc
+        raise document.PasswordError("Mot de passe manquant ou incorrect.")
+
+    def _adopt(self, data: bytes):
+        """Poursuit le travail sur ce contenu (document compacté ou cherchable)."""
+        fresh = document.open_bytes(data, self._password)
+        self.doc.close()
+        self.doc = fresh
+        self._picked = self._text_sel = None
+        self._reload_views()
 
     # ----------------------------------------------------------------- UI --
     @property
@@ -2662,7 +2671,6 @@ class ViewerWindow(QMainWindow):
 
     # ----------------------------------------------------- Enregistrer --
     def save_as(self):
-        order = self._current_order()
         original = self.path
 
         # Une seule question : remplacer l'original, ou choisir un autre nom.
@@ -2690,77 +2698,34 @@ class ViewerWindow(QMainWindow):
             if not out_path.lower().endswith(".pdf"):
                 out_path += ".pdf"
 
-        overwrite_current = os.path.abspath(out_path) == os.path.abspath(original)
-
-        # 1) Ecriture dans un fichier temporaire (meme dossier que la cible).
-        tmp = out_path + ".tmp_save.pdf"
         try:
-            pdf_ops.save_doc_pages(self.doc, order, tmp)
+            data = document.to_bytes(self.doc)
+            self._adopt(data)
         except Exception as e:
-            self._safe_remove(tmp)
             QMessageBox.critical(self, "Erreur", f"Échec de l'enregistrement :\n{e}")
             return
-
-        # 2) On libere notre verrou si on ecrase le fichier en cours.
-        if overwrite_current:
-            pdf_ops.release_document(self.doc)
-
-        # 3) Remplacement robuste (re-essais en cas de verrou transitoire).
-        ok, err = self._safe_replace(tmp, out_path)
-        if not ok:
-            self._safe_remove(tmp)
-            if overwrite_current:
-                try:
-                    self.doc = fitz.open(original)
-                    self.path = original
-                except Exception:
-                    pass
+        try:
+            files.write_bytes(out_path, data)
+        except OSError as e:
             QMessageBox.critical(
-                self, "Fichier verrouillé",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
-                "par un autre programme (visionneuse/aperçu PDF, OneDrive, antivirus).\n\n"
-                "Fermez ce programme puis réessayez.\n\nDétail : " + err
+                self, "Enregistrement impossible",
+                f"{e}\n\nVos modifications sont conservées dans cette fenêtre. "
+                "Fermez l'autre programme puis réessayez, ou enregistrez sous "
+                "un autre nom."
             )
             return
 
-        # 4) Rechargement du document enregistré + vues.
-        previous = self.path
         self.path = out_path
-        try:
-            self.doc = fitz.open(self.path)
-        except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Document enregistré mais non rouvert :\n{e}")
-            return
-        self._reload_views()
         self._dirty = False
         self._refresh_title()
-        if os.path.abspath(previous) != os.path.abspath(out_path):
-            self.pathChanged.emit(previous, out_path)
+        if os.path.abspath(original) != os.path.abspath(out_path):
+            self.pathChanged.emit(original, out_path)
 
-        # 5) Mise a jour de la liste / vignette dans la bibliotheque.
+        # La liste et la vignette de la bibliothèque suivent.
         if self.library:
             self.library.notify_new_file(out_path)
 
         self.statusBar().showMessage(f"Enregistré : {out_path}")
-
-    def _safe_replace(self, src, dst):
-        """Remplace dst par src avec quelques re-essais (verrous transitoires)."""
-        last = ""
-        for _ in range(6):
-            try:
-                os.replace(src, dst)
-                return True, ""
-            except Exception as e:
-                last = str(e)
-                time.sleep(0.3)
-        return False, last
-
-    def _safe_remove(self, path):
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
 
     # ------------------------------------------------------------- OCR --
     def run_ocr(self):
@@ -2801,7 +2766,7 @@ class ViewerWindow(QMainWindow):
         try:
             pdf_ops.save_doc_pages(self.doc, self._current_order(), self._ocr_src_tmp)
         except Exception as e:
-            self._safe_remove(self._ocr_src_tmp)
+            files.discard(self._ocr_src_tmp)
             QMessageBox.critical(self, "Erreur", f"Préparation OCR échouée :\n{e}")
             return
         self._ocr_final = out_path
@@ -2828,8 +2793,8 @@ class ViewerWindow(QMainWindow):
         self._progress.setLabelText(message)
 
     def _on_ocr_cancelled(self):
-        self._safe_remove(getattr(self, "_ocr_src_tmp", ""))
-        self._safe_remove(getattr(self, "_ocr_out_tmp", ""))
+        files.discard(getattr(self, "_ocr_src_tmp", ""))
+        files.discard(getattr(self, "_ocr_out_tmp", ""))
         self.statusBar().showMessage("OCR annulé — le document n'a pas été modifié.")
 
     def _on_ocr_done(self, lang):
@@ -2837,36 +2802,21 @@ class ViewerWindow(QMainWindow):
             self._progress.close()
         final = getattr(self, "_ocr_final", None)
         out_tmp = getattr(self, "_ocr_out_tmp", None)
-        self._safe_remove(getattr(self, "_ocr_src_tmp", ""))
+        files.discard(getattr(self, "_ocr_src_tmp", ""))
         if not final or not out_tmp:
             return
 
-        overwrite_current = os.path.abspath(final) == os.path.abspath(self.path)
-        if overwrite_current:
-            pdf_ops.release_document(self.doc)
-        ok, err = self._safe_replace(out_tmp, final)
-        if not ok:
-            self._safe_remove(out_tmp)
-            if overwrite_current:
-                try:
-                    self.doc = fitz.open(self.path)
-                except Exception:
-                    pass
-            QMessageBox.critical(
-                self, "Fichier verrouillé",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
-                "par un autre programme.\n\nDétail : " + err
-            )
+        try:
+            files.replace(out_tmp, final)
+        except OSError as e:
+            files.discard(out_tmp)
+            QMessageBox.critical(self, "Enregistrement impossible",
+                                 f"{e}\n\nLe document n'a pas été modifié.")
             return
 
-        if overwrite_current:
-            self.path = final
-            try:
-                self.doc = fitz.open(self.path)
-            except Exception as e:
-                QMessageBox.critical(
-                    self, "Erreur", f"Document traité mais non rouvert :\n{e}")
-            self._reload_views()
+        if os.path.abspath(final) == os.path.abspath(self.path):
+            with open(final, "rb") as f:
+                self._adopt(f.read())
             self._dirty = False
             self._refresh_title()
 
@@ -2880,12 +2830,11 @@ class ViewerWindow(QMainWindow):
     def _on_ocr_failed(self, msg):
         if self._progress:
             self._progress.close()
-        self._safe_remove(getattr(self, "_ocr_src_tmp", ""))
-        self._safe_remove(getattr(self, "_ocr_out_tmp", ""))
+        files.discard(getattr(self, "_ocr_src_tmp", ""))
+        files.discard(getattr(self, "_ocr_out_tmp", ""))
         QMessageBox.critical(self, "Erreur OCR", f"Échec de l'OCR :\n{msg}")
 
     # ----------------------------------------------------------- Cycle --
     def closeEvent(self, event):
-        if self.doc:
-            pdf_ops.release_document(self.doc)
+        self.doc.close()
         super().closeEvent(event)

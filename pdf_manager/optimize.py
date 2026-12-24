@@ -82,6 +82,9 @@ _SAVE_BASE = {
     "deflate_fonts": True,
     "clean": True,         # nettoyage de la syntaxe
     "pretty": False,
+    # Mot de passe et restrictions restent en place : ce n'est pas à
+    # l'optimisation d'en décider (le défaut de PyMuPDF les retirerait).
+    "encryption": fitz.PDF_ENCRYPT_KEEP,
 }
 
 
@@ -287,7 +290,10 @@ def inspect_file(path: str, deep: bool = False,
 
     try:
         report["readable"] = True
-        report["encrypted"] = bool(doc.is_encrypted)
+        # `is_encrypted` redevient faux dès que le document est lisible : seul
+        # l'intitulé du chiffrement signale un document restreint.
+        report["encrypted"] = bool(doc.needs_pass
+                                   or (doc.metadata or {}).get("encryption"))
         if doc.needs_pass and not doc.authenticate(""):
             report["locked"] = True
             report["issues"].append(
@@ -483,7 +489,8 @@ def _save(doc: "fitz.Document", out_path: str, options: dict) -> None:
 def _write(doc: "fitz.Document", out_path: str, level: str) -> None:
     """Écrit le document au niveau de compression demandé (images exclues)."""
     if level == "none":
-        options = {"garbage": 1, "deflate": True, "clean": False, "pretty": False}
+        options = {**_SAVE_BASE, "garbage": 1, "clean": False,
+                   "deflate_images": False, "deflate_fonts": False}
     else:
         options = dict(_SAVE_BASE)
 
@@ -494,11 +501,6 @@ def _write(doc: "fitz.Document", out_path: str, level: str) -> None:
             pass
         options["use_objstms"] = 1
         options["compression_effort"] = 100
-
-    if doc.is_encrypted:
-        # Un document chiffré le reste : ce n'est pas à l'optimisation d'en
-        # décider (le défaut de PyMuPDF retirerait le chiffrement).
-        options["encryption"] = fitz.PDF_ENCRYPT_KEEP
 
     _save(doc, out_path, options)
 
@@ -552,8 +554,6 @@ def _shrink_images(in_path: str, out_path: str, level: str) -> Optional[dict]:
         options = dict(_SAVE_BASE)
         options["use_objstms"] = 1
         options["compression_effort"] = 100
-        if doc.is_encrypted:
-            options["encryption"] = fitz.PDF_ENCRYPT_KEEP
         _save(doc, out_path, options)
         return stats
     except Exception:
@@ -781,6 +781,10 @@ def optimize_file(
                     f"écartée(s) : {page_list(result['dropped_pages'])}"
                 )
             result["actions"].append(message)
+            if rebuilt_pages and report["encrypted"]:
+                result["actions"].append(
+                    "Restrictions d'accès non conservées : elles ne survivent "
+                    "pas à la reconstruction du document")
             _mark(result, "repair", "effectuée")
 
         current = "clean"

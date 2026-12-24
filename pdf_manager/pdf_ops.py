@@ -15,6 +15,8 @@ from typing import List, Sequence, Optional
 
 import fitz  # PyMuPDF
 
+from . import document
+
 
 # --------------------------------------------------------------------------- #
 #  Rendu / vignettes
@@ -87,21 +89,8 @@ def is_password_protected(path: str) -> bool:
 #  Compression
 # --------------------------------------------------------------------------- #
 def save_compressed(doc: "fitz.Document", out_path: str) -> None:
-    """Sauvegarde un document en appliquant une compression maximale.
-
-    - garbage=4 : suppression des objets inutilisés + déduplication
-    - deflate   : recompression des flux
-    - clean     : nettoyage de la structure
-    """
-    doc.save(
-        out_path,
-        garbage=4,
-        deflate=True,
-        deflate_images=True,
-        deflate_fonts=True,
-        clean=True,
-        pretty=False,
-    )
+    """Sauvegarde un document compressé au maximum, protection conservée."""
+    doc.save(out_path, **document.SAVE_OPTIONS)
 
 
 # --------------------------------------------------------------------------- #
