@@ -16,12 +16,12 @@ Ce module ne connaît pas Qt ; l'interface vit dans library.py.
 
 from __future__ import annotations
 
-import gc
 import os
-import time
 from typing import Callable, Dict, List, Optional, Sequence
 
 import fitz  # PyMuPDF
+
+from . import document, files
 
 
 # --------------------------------------------------------------------------- #
@@ -119,31 +119,6 @@ def page_list(pages: Sequence[int], limit: int = 8) -> str:
     return head
 
 
-def safe_replace(src: str, dst: str) -> bool:
-    """os.replace avec quelques tentatives : le fichier peut être verrouillé."""
-    for _ in range(6):
-        try:
-            os.replace(src, dst)
-            return True
-        except OSError:
-            time.sleep(0.3)
-    return False
-
-
-def _discard(path: Optional[str]) -> None:
-    if path and os.path.exists(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-
-
-def copy_path_for(path: str) -> str:
-    """Chemin de la copie optimisée, à côté de l'original."""
-    base, ext = os.path.splitext(path)
-    return f"{base}{COPY_SUFFIX}{ext or '.pdf'}"
-
-
 # --------------------------------------------------------------------------- #
 #  1. Contrôle
 # --------------------------------------------------------------------------- #
@@ -155,6 +130,7 @@ def _blank_report(path: str) -> dict:
         "error": None,
         "locked": False,          # mot de passe : contenu inaccessible
         "encrypted": False,
+        "signed": False,          # signature électronique
         "repaired": False,        # MuPDF a dû reconstruire la table des objets
         "page_count": 0,
         "broken_pages": [],       # numéros 1-based
@@ -270,7 +246,8 @@ def _inspect_pages(doc: "fitz.Document", report: dict,
 
 
 def inspect_file(path: str, deep: bool = False,
-                 progress: Optional[Callable[[str], None]] = None) -> dict:
+                 progress: Optional[Callable[[str], None]] = None,
+                 password: str = "") -> dict:
     """Contrôle d'intégrité d'un PDF. Ne modifie rien, renvoie un rapport.
 
     `deep` ajoute un rendu basse résolution de chaque page : c'est plus lent,
@@ -290,11 +267,8 @@ def inspect_file(path: str, deep: bool = False,
 
     try:
         report["readable"] = True
-        # `is_encrypted` redevient faux dès que le document est lisible : seul
-        # l'intitulé du chiffrement signale un document restreint.
-        report["encrypted"] = bool(doc.needs_pass
-                                   or (doc.metadata or {}).get("encryption"))
-        if doc.needs_pass and not doc.authenticate(""):
+        report["encrypted"] = document.is_restricted(doc)
+        if doc.needs_pass and not doc.authenticate(password):
             report["locked"] = True
             report["issues"].append(
                 "Document protégé par un mot de passe : contenu inaccessible."
@@ -311,6 +285,13 @@ def inspect_file(path: str, deep: bool = False,
         report["page_count"] = doc.page_count
         if report["page_count"] == 0:
             report["issues"].append("Document sans aucune page.")
+
+        report["signed"] = document.is_signed(doc)
+        if report["signed"]:
+            report["issues"].append(
+                "Document signé électroniquement : toute modification rend la "
+                "signature invalide."
+            )
 
         _inspect_catalog(doc, report)
         _inspect_pages(doc, report, deep=deep, progress=progress)
@@ -599,6 +580,11 @@ def _blank_result(in_path: str) -> dict:
     }
 
 
+def failed_result(in_path: str, reason: str) -> dict:
+    """Compte rendu d'un document dont le traitement s'est arrêté net."""
+    return _fail(_blank_result(in_path), "check", reason)
+
+
 def cancelled_result(in_path: str) -> dict:
     """Compte rendu d'un document jamais traité (annulation de l'utilisateur)."""
     result = _blank_result(in_path)
@@ -705,6 +691,7 @@ def optimize_file(
     in_path: str,
     out_path: Optional[str] = None,
     *,
+    password: str = "",
     deep_check: bool = False,
     repair: bool = True,
     clean: Optional[Dict[str, bool]] = None,
@@ -726,7 +713,7 @@ def optimize_file(
 
     step(f"{name} — contrôle…")
     report = inspect_file(
-        in_path, deep=deep_check,
+        in_path, deep=deep_check, password=password,
         progress=lambda message: step(f"{name} — {message}"),
     )
     result["report"] = report
@@ -747,19 +734,15 @@ def optimize_file(
           "aucun problème" if not report["issues"]
           else f"{len(report['issues'])} constat(s)")
 
-    tmp_base = target + ".opt_tmp"
-    tmp_image = target + ".opt_img_tmp"
     try:
-        doc = fitz.open(in_path)
+        doc = document.open_file(in_path, password)
+        tmp_base = files.temporary_beside(target)
     except Exception as exc:
         return _fail(result, "check", "Ouverture impossible.", str(exc))
+    tmp_image = files.temporary_beside(target)
 
     current = "repair"   # étape en cours, citée si une exception survient
     try:
-        if doc.needs_pass and not doc.authenticate(""):
-            return _fail(result, "check",
-                         "Le document est protégé par un mot de passe.")
-
         if not needs_repair(report):
             _mark(result, "repair", "rien à réparer")
         elif not repair:
@@ -803,7 +786,8 @@ def optimize_file(
                       else result["compress"])
         _write(doc, tmp_base, base_level)
     except Exception as exc:
-        _discard(tmp_base)
+        files.discard(tmp_base)
+        files.discard(tmp_image)
         return _fail(result, current,
                      f"Erreur pendant l'étape : {exc}")
     finally:
@@ -829,7 +813,7 @@ def optimize_file(
         else:
             # Ré-échantillonner a échoué ou a grossi le fichier : on garde la
             # version sans perte plutôt que de dégrader les images pour rien.
-            _discard(tmp_image)
+            files.discard(tmp_image)
             _mark(result, "compress",
                   "sans perte — ré-échantillonner les images n'aurait rien gagné")
     elif result["compress"] == "none":
@@ -844,8 +828,8 @@ def optimize_file(
 
     if nothing_to_fix and same_file and size_after >= result["size_before"]:
         # Rien à corriger et rien à gagner : on ne touche pas à l'original.
-        _discard(tmp_base)
-        _discard(tmp_image)
+        files.discard(tmp_base)
+        files.discard(tmp_image)
         result["ok"] = True
         result["skipped"] = True
         result["size_after"] = result["size_before"]
@@ -853,19 +837,14 @@ def optimize_file(
         _mark(result, "write", "original conservé")
         return _finish(result, clean, size_after)
 
-    gc.collect()      # libère le fichier source (voir pdf_ops.release_document)
-    if not safe_replace(best, target):
-        _discard(tmp_base)
-        _discard(tmp_image)
-        return _fail(
-            result, "write",
-            "Écriture impossible : le fichier est verrouillé.",
-            "Un autre programme le tient ouvert : Acrobat, l'aperçu de "
-            "l'explorateur, ou une synchronisation OneDrive en cours.",
-            "Fermez-le puis relancez l'optimisation.",
-        )
-
-    _discard(tmp_image if best == tmp_base else tmp_base)
+    try:
+        files.replace(best, target)
+    except OSError as exc:
+        return _fail(result, "write", str(exc),
+                     "Fermez-le puis relancez l'optimisation.")
+    finally:
+        files.discard(tmp_base)
+        files.discard(tmp_image)
     result["size_after"] = file_size(target)
     if result["compress"] != "none":
         label = COMPRESS_LABELS[result["compress"]].split("—")[0].strip()

@@ -1,24 +1,24 @@
 """Bibliothèque : liste, sélection, fichiers, recherche, fusion, lots, onglets."""
 
 import os
-import threading
 import unittest
 from unittest import mock
 
 import fitz
 
-import support
 from support import (
-    QtCase, added_texts, make_encrypted, make_pdf, make_scan, page_texts,
+    PASSWORD, QtCase, added_texts, describe, make_encrypted, make_pdf,
+    make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDropEvent
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QTreeWidget
 
-from pdf_manager import ocr, optimize, pdf_ops, printing
+from pdf_manager import document, pdf_ops, printing
 
-REMOVE = "Retirer le(s) document(s)"
+REMOVE = "Retirer des documents"
 UNSAVED = "Modifications non enregistrées"
 
 
@@ -124,36 +124,33 @@ class FileActionsTest(LibraryCase):
         self.assertEqual(self.names(), ["b.pdf"])
         self.assertTrue(os.path.isfile(self.a))
 
-    def test_delete_from_disk(self):
+    def test_recycle_bin(self):
         self.open_library()
         self.viewer(self.a, self.window)
-        self.dialogs.answers = {REMOVE: "Supprimer aussi du disque",
-                                "Confirmer la suppression": "Non"}
+        self.dialogs.answers[REMOVE] = "Annuler"
         self.window._remove_paths([self.a])
         self.assertTrue(os.path.isfile(self.a))
-        self.dialogs.answers["Confirmer la suppression"] = "Oui"
+        self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
         self.window._remove_paths([self.a])
-        self.assertFalse(os.path.exists(self.a))
+        self.assertEqual(self.recycled, ["a.pdf"])
         self.assertEqual((self.names(), self.window.tabs.count()), (["b.pdf"], 0))
 
-    def test_locked_file_is_reported(self):
+    def test_unsaved_work_is_not_recycled(self):
         self.open_library()
-        self.dialogs.answers = {REMOVE: "Supprimer aussi du disque",
-                                "Confirmer la suppression": "Oui"}
-        with open(self.a, "rb"):
-            self.window._remove_paths([self.a])
-        self.assertEqual(self.dialogs.last()[1], "Suppression incomplète")
-        self.assertTrue(os.path.isfile(self.a))
+        self.edit(self.a)
+        self.dialogs.answers = {REMOVE: "Mettre à la corbeille", UNSAVED: "Annuler"}
+        self.window._remove_paths([self.a, self.b])
+        self.assertEqual(self.recycled, ["b.pdf"])
+        self.assertEqual((self.names(), self.window.tabs.count()), (["a.pdf"], 1))
 
-    @support.known_defect("D11")
-    def test_deleted_file_goes_to_the_recycle_bin(self):
-        from PySide6.QtCore import QFile
+    def test_locked_file_stays_in_the_list(self):
         self.open_library()
-        self.dialogs.answers = {REMOVE: "Supprimer aussi du disque",
-                                "Confirmer la suppression": "Oui"}
-        with mock.patch.object(QFile, "moveToTrash", return_value=True) as trash:
-            self.window._remove_paths([self.a])
-        trash.assert_called_once_with(self.a)
+        self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
+        with open(self.a, "rb"):
+            self.window._remove_paths([self.a, self.b])
+        self.assertEqual(self.dialogs.last()[1], "Suppression incomplète")
+        self.assertIn("a.pdf", self.dialogs.last()[2])
+        self.assertEqual((self.names(), self.files()), (["a.pdf"], ["a.pdf"]))
 
     def rename(self, name):
         self.dialogs.inputs = [name]
@@ -170,27 +167,33 @@ class FileActionsTest(LibraryCase):
 
     def test_rename_refusals(self):
         self.open_library()
-        self.rename("b")
-        self.assertEqual(self.dialogs.last()[:2], ("warning", "Renommer"))
+        for name in ("b", "sous/nom", "a:b", "aux"):
+            with self.subTest(name):
+                self.rename(name)
+                self.assertEqual(self.dialogs.last()[:2], ("warning", "Renommer"))
         for name in ("", "a", None):
             self.rename(name)
-        with open(self.a, "rb"):
+        with open(self.a, "rb"), self.assertLogs("pdf_manager", "ERROR"):
             self.rename("c")
         self.assertEqual(self.dialogs.last()[:2], ("critical", "Renommer"))
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
 
-    @support.known_defect("D15")
     def test_rename_case_only(self):
         self.open_library()
         self.rename("A")
         self.assertEqual(self.files(), ["A.pdf", "b.pdf"])
+        self.assertEqual(self.names(), ["A.pdf", "b.pdf"])
 
-    @support.known_defect("D15")
-    def test_rename_does_not_move_the_file(self):
-        os.mkdir(self.path("sous"))
+    def test_rename_an_open_document_keeps_the_work(self):
         self.open_library()
-        self.rename("sous/nom")
-        self.assertIn("a.pdf", self.files())
+        panel = self.edit(self.a)
+        self.rename("c")
+        self.assertEqual(self.window.tabs.tabText(0), "c.pdf*")
+        self.assertEqual(self.window.tabs.tabToolTip(0), self.path("c.pdf"))
+        self.window.open_viewer(self.path("c.pdf"))
+        self.assertEqual(self.window.tabs.count(), 1)
+        self.assertTrue(panel.save())
+        self.assertEqual(self.files(), ["b.pdf", "c.pdf"])
 
 
 class SearchTest(LibraryCase):
@@ -229,10 +232,12 @@ class SearchTest(LibraryCase):
 
 
 class MergeTest(LibraryCase):
-    def merge(self, delete_sources="Non"):
-        self.choose(self.b, self.a)
+    DONE = "Fusion terminée"
+
+    def merge(self, *paths, sources="Les garder"):
+        self.choose(*(paths or (self.b, self.a)))
         self.dialogs.save_path = self.path("fusion")
-        self.dialogs.answers["Supprimer les sources ?"] = delete_sources
+        self.dialogs.answers[self.DONE] = sources
         self.window.merge_selection()
 
     def test_selection_order_is_kept(self):
@@ -242,146 +247,224 @@ class MergeTest(LibraryCase):
                          ["Bravo", "Bravo", "Alpha"])
         self.assertEqual(self.names(), ["a.pdf", "b.pdf", "fusion.pdf"])
 
-    def test_sources_can_be_deleted(self):
+    def test_sources_can_be_recycled(self):
         self.open_library()
         self.viewer(self.a, self.window)
-        self.merge("Oui")
-        self.assertEqual(self.files(), ["fusion.pdf"])
+        self.merge(sources="Les mettre à la corbeille")
+        self.assertEqual(self.recycled, ["b.pdf", "a.pdf"])
         self.assertEqual(self.names(), ["fusion.pdf"])
+
+    def test_bookmarks_and_attachments_are_kept(self):
+        first = make_rich_pdf(self.path("c.pdf"))
+        self.open_library(first, self.a)
+        self.merge(first, self.a)
+        merged = describe(self.path("fusion.pdf"))
+        self.assertEqual((merged["signets"], merged["pièces jointes"]), (5, 1))
+
+    def test_destination_among_the_sources(self):
+        self.open_library()
+        self.choose(self.a, self.b)
+        self.dialogs.save_path = self.a
+        self.dialogs.answers[self.DONE] = "Les mettre à la corbeille"
+        self.window.merge_selection()
+        self.assertEqual(self.recycled, ["b.pdf"])
+        self.assertEqual(len(page_texts(self.a)), 3)
 
     def test_cancelled(self):
         self.open_library()
         self.choose(self.a, self.b)
         self.window.merge_selection()                 # aucun nom choisi
+        self.during_task(lambda box: box.canceled.emit())
+        self.dialogs.save_path = self.path("bloque.pdf")
+        self.window.merge_selection()
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
 
-    @support.known_defect("D4")
-    def test_unsaved_changes_are_not_silently_ignored(self):
+    def test_unsaved_changes(self):
+        for answer, present in (("Annuler", None), ("Continuer sans elles", False),
+                                ("Enregistrer et continuer", True)):
+            with self.subTest(answer):
+                self.open_library()
+                self.edit(self.a)
+                self.dialogs.answers[UNSAVED] = answer
+                self.merge()
+                merged = self.path("fusion.pdf")
+                self.assertEqual(os.path.exists(merged), present is not None)
+                if present is not None:
+                    with fitz.open(merged) as doc:
+                        self.assertEqual(added_texts(doc) == ["TRAVAIL"], present)
+                    os.remove(merged)
+
+    def test_protected_source(self):
+        locked = make_encrypted(self.path("c.pdf"))
+        self.open_library(self.a, locked)
+        self.merge(self.a, locked)                    # mot de passe non donné
+        self.assertIn("c.pdf", self.dialogs.last()[2])
+        self.assertFalse(os.path.exists(self.path("fusion.pdf")))
+        self.dialogs.inputs = ["faux", PASSWORD]
+        self.merge(self.a, locked)
+        self.assertIn("confidentiel", page_texts(self.path("fusion.pdf"))[1])
+        self.assertIn("mot de passe", self.dialogs.last()[2])
+
+    def test_failure(self):
         self.open_library()
-        self.edit(self.a)
-        self.dialogs.answers[UNSAVED] = "Non"
-        self.merge()
-        self.assertIn(UNSAVED, self.dialogs.titles())
-
-
-def fake_ocr(in_path, out_path, zoom=2.5, progress=None, cancelled=None):
-    with fitz.open(in_path) as doc:
-        if doc.needs_pass:
-            raise ValueError("document closed or encrypted")
-        if cancelled and cancelled():
-            raise ocr.OcrCancelled()
-        progress(1, doc.page_count, "OCR page 1")
-        doc[0].insert_text((72, 500), "TEXTE RECONNU")
-        doc.save(out_path)
-    return "fra"
+        self.choose(self.a, self.b)
+        self.dialogs.save_path = self.path("echec.pdf")
+        with self.assertLogs("pdf_manager", "ERROR"):
+            self.window.merge_selection()
+        self.assertEqual(self.dialogs.last()[:2], ("critical", "Fusion"))
 
 
 class BatchTest(LibraryCase):
-    """Traitements en arrière-plan sur plusieurs documents."""
+    """Traitements de plusieurs documents, dans un processus séparé."""
 
-    def run_ocr(self, *paths, replace="Oui", engine=fake_ocr):
-        self.dialogs.answers["OCR"] = replace
+    REPLACE, COPY = "Remplacer les originaux", "Créer des copies"
+
+    def run_ocr(self, *paths, answer=REPLACE):
+        self.dialogs.answers["OCR"] = answer
         self.choose(*paths)
-        with mock.patch.object(ocr, "ocr_document", engine):
-            self.window.ocr_selection()
-            self.wait_until(lambda: not self.window._ocr_worker.isRunning())
-            self.settle()
+        self.window.ocr_selection()
 
-    def assertRecognised(self, path):
-        self.assertIn("TEXTE RECONNU", page_texts(path)[0])
+    def assertRecognised(self, path, expected=True):
+        self.assertEqual("TEXTE RECONNU" in page_texts(path)[0], expected)
 
     def test_ocr_replaces(self):
         self.open_library()
         self.run_ocr(self.a, self.b)
         self.assertRecognised(self.a)
         self.assertRecognised(self.b)
-        self.assertEqual(self.dialogs.last()[1], "OCR terminé")
+        self.assertEqual(self.dialogs.last(), (
+            "information", "OCR terminé", "2 document(s) cherchable(s) sur 2."))
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
 
     def test_ocr_copies(self):
         self.open_library()
-        self.run_ocr(self.a, replace="Non")
-        self.assertRecognised(self.path("a_ocr.pdf"))
-        self.assertNotIn("RECONNU", page_texts(self.a)[0])
-        self.assertIn("a_ocr.pdf", self.names())
+        self.run_ocr(self.a, answer=self.COPY)
+        self.run_ocr(self.a, answer=self.COPY)         # la première copie reste
+        for name in ("a_ocr.pdf", "a_ocr (2).pdf"):
+            self.assertRecognised(self.path(name))
+            self.assertIn(name, self.names())
+        self.assertRecognised(self.a, False)
 
-    def test_ocr_cancelled_between_documents(self):
-        self.open_library()
-        started = threading.Event()
-
-        def engine(in_path, out_path, **options):
-            if in_path == self.b:
-                started.set()
-                while not options["cancelled"]():
-                    pass
-            return fake_ocr(in_path, out_path, **options)
-        self.dialogs.answers["OCR"] = "Oui"
-        self.choose(self.a, self.b)
-        with mock.patch.object(ocr, "ocr_document", engine):
-            self.window.ocr_selection()
-            self.wait_until(started.is_set)
-            self.window._ocr_progress.canceled.emit()
-            self.wait_until(lambda: not self.window._ocr_worker.isRunning())
-            self.settle()
+    def test_ocr_cancelled(self):
+        stuck = make_pdf(self.path("bloque.pdf"))
+        self.open_library(self.a, stuck, self.b)
+        self.during_task(lambda box: box.canceled.emit())
+        self.run_ocr(self.a, stuck, self.b)
         self.assertRecognised(self.a)
-        self.assertNotIn("RECONNU", page_texts(self.b)[0])
+        self.assertRecognised(self.b, False)
         self.assertEqual(self.dialogs.last()[1], "OCR interrompu")
-        self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
+        self.assertEqual(self.files(), ["a.pdf", "b.pdf", "bloque.pdf"])
 
-    @support.known_defect("D9")
     def test_one_bad_document_does_not_stop_the_batch(self):
         locked = make_encrypted(self.path("aa.pdf"))
         self.open_library(self.a, locked, self.b)
         self.run_ocr(self.a, locked, self.b)
         self.assertRecognised(self.a)
         self.assertRecognised(self.b)
-        self.assertIn("aa.pdf", self.dialogs.last()[2])
+        kind, _title, text = self.dialogs.last()
+        self.assertEqual(kind, "warning")
+        self.assertIn("2 document(s) cherchable(s) sur 3", text)
+        self.assertIn("« aa.pdf » : Mot de passe", text)
 
-    @support.known_defect("D10")
-    def test_ocr_of_an_edited_document_asks_first(self):
+    def test_ocr_of_a_protected_document(self):
+        locked = make_encrypted(self.path("c.pdf"))
+        self.open_library(locked)
+        self.dialogs.inputs = [PASSWORD]
+        self.run_ocr(locked)
+        self.assertTrue(describe(locked)["mot de passe"])
+        with document.open_file(locked, PASSWORD) as doc:
+            self.assertIn("TEXTE RECONNU", doc[0].get_text())
+
+    def test_ocr_of_a_locked_file(self):
         self.open_library()
-        self.edit(self.a)
+        with open(self.a, "rb"):
+            self.run_ocr(self.a)
+        self.assertRecognised(self.path("a_ocr.pdf"))
+        self.assertRecognised(self.a, False)
+        self.assertIn("« a_ocr.pdf »", self.dialogs.last()[2])
+        self.assertIn("a_ocr.pdf", self.names())
+
+    def test_work_in_progress_is_saved_first(self):
+        self.open_library()
+        panel = self.edit(self.a)
         self.dialogs.answers[UNSAVED] = "Annuler"
         self.run_ocr(self.a)
-        self.assertIn(UNSAVED, self.dialogs.titles())
-
-    @support.known_defect("D10")
-    def test_open_tab_shows_the_new_version(self):
-        self.open_library()
-        self.viewer(self.a, self.window)
+        self.assertRecognised(self.a, False)
+        self.assertEqual(added_texts(panel.doc), ["TRAVAIL"])
+        self.dialogs.answers[UNSAVED] = "Enregistrer et continuer"
         self.run_ocr(self.a)
-        self.assertIn("TEXTE RECONNU",
-                      self.window.tabs.widget(0).doc[0].get_text())
+        with fitz.open(self.a) as doc:
+            self.assertEqual(added_texts(doc), ["TRAVAIL"])
+        # L'onglet reste ouvert et montre la nouvelle version.
+        self.assertIn("TEXTE RECONNU", panel.doc[0].get_text())
+        self.assertFalse(panel.modified)
+
+    def test_signed_documents(self):
+        signed = make_signed(self.path("c.pdf"))
+        self.open_library(self.a, signed)
+        for answer, first, second in (
+                ("Annuler", False, False), ("Les laisser intacts", True, False),
+                ("Les traiter quand même", True, True)):
+            with self.subTest(answer):
+                self.dialogs.answers["Documents signés"] = answer
+                self.run_ocr(self.a, signed)
+                self.assertRecognised(self.a, first)
+                self.assertRecognised(signed, second)
 
     def run_optimize(self, *paths, **boxes):
+        """Lance l'optimisation et renvoie les lignes du rapport."""
         def form(dialog):
             for name, checked in boxes.items():
                 getattr(dialog, name).setChecked(checked)
-        self.dialogs.forms["OptimizeDialog"] = form
+        shown = []
+        self.dialogs.forms.update(
+            OptimizeDialog=form,
+            OptimizeReportDialog=lambda dialog: shown.extend(
+                self.lines(dialog.findChild(QTreeWidget).invisibleRootItem())))
         self.choose(*paths)
         self.window.optimize_selection()
-        worker = getattr(self.window, "_opt_worker", None)
-        if worker is not None:
-            self.wait_until(lambda: not worker.isRunning())
-            self.settle()
+        return shown
+
+    def lines(self, item):
+        for index in range(item.childCount()):
+            yield item.child(index).text(0).strip()
+            yield from self.lines(item.child(index))
 
     def test_optimize_with_report(self):
-        reports = []
-        self.dialogs.forms["OptimizeReportDialog"] = lambda dialog: reports.append(
-            dialog.windowTitle())
         self.open_library()
-        self.run_optimize(self.a, self.b)
-        self.assertEqual(len(reports), 1)
-        self.assertIn("/2 document(s)", self.window.statusBar().currentMessage())
+        self.viewer(self.a, self.window)
+        shown = self.run_optimize(self.a, self.b)
+        self.assertEqual([line for line in shown if line.endswith(".pdf")],
+                         ["✓  a.pdf", "✓  b.pdf"])
+        self.assertIn("2/2 document(s)", self.window.statusBar().currentMessage())
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
+        self.assertEqual(self.window.tabs.count(), 1)   # l'onglet reste ouvert
+
+    def test_optimize_copies(self):
+        self.open_library()
+        self.run_optimize(self.a, radio_copy=True)
+        self.assertEqual(self.files(), ["a.pdf", "a_optimise.pdf", "b.pdf"])
+
+    def test_optimize_reports_crash_and_cancel(self):
+        crash, stuck = make_pdf(self.path("plante.pdf")), make_pdf(self.path("bloque.pdf"))
+        self.open_library(crash, stuck, self.b)
+        self.during_task(lambda box: box.canceled.emit())
+        with self.assertLogs("pdf_manager", "ERROR"):
+            shown = self.run_optimize(crash, stuck, self.b)
+        self.assertEqual([line for line in shown if line.endswith(".pdf")],
+                         ["✕  plante.pdf", "⊘  bloque.pdf", "⊘  b.pdf"])
+        self.assertIn("Le traitement s'est arrêté de façon inattendue sur ce document.",
+                      shown)
 
     def test_optimize_keeps_unsaved_work(self):
         self.open_library()
         panel = self.edit(self.a)
+        with open(self.a, "rb") as f:
+            before = f.read()
         self.dialogs.answers[UNSAVED] = "Annuler"
-        with mock.patch.object(optimize, "optimize_file") as engine:
-            self.run_optimize(self.a)
-        engine.assert_not_called()
+        self.assertEqual(self.run_optimize(self.a), [])
+        with open(self.a, "rb") as f:
+            self.assertEqual(f.read(), before)
         self.assertEqual(added_texts(panel.doc), ["TRAVAIL"])
 
     def test_optimize_cancelled_dialog(self):
@@ -389,7 +472,7 @@ class BatchTest(LibraryCase):
         self.dialogs.forms["OptimizeDialog"] = lambda dialog: 0
         self.choose(self.a)
         self.window.optimize_selection()
-        self.assertIsNone(getattr(self.window, "_opt_worker", None))
+        self.assertEqual(self.dialogs.titles("dialog"), ["Optimiser les PDF"])
 
 
 class PrintTest(LibraryCase):
@@ -399,8 +482,8 @@ class PrintTest(LibraryCase):
             self.dialogs.answers[UNSAVED] = answer
         jobs = []
 
-        def engine(_parent, paths, **_options):
-            jobs.append([os.path.basename(path) for path in paths])
+        def engine(_parent, items, **_options):
+            jobs.append([os.path.basename(item["path"]) for item in items])
             return 3, list(failed)
         with mock.patch.object(printing, "printers_available", lambda: True), \
                 mock.patch.object(printing, "print_files", engine):
@@ -419,8 +502,8 @@ class PrintTest(LibraryCase):
         self.open_library()
         self.edit(self.a)
         self.choose(self.a)
-        self.assertEqual(self.print("Non"), [])
-        self.assertEqual(self.print("Oui"), [["a.pdf"]])
+        self.assertEqual(self.print("Annuler"), [])
+        self.assertEqual(self.print("Continuer sans elles"), [["a.pdf"]])
 
     def test_no_printer(self):
         self.open_library()
@@ -445,8 +528,7 @@ class TabsTest(LibraryCase):
         self.edit(self.a)
         self.dialogs.answers[UNSAVED] = "Annuler"
         self.assertFalse(window._close_tab(0))
-        self.dialogs.answers[UNSAVED] = "Enregistrer…"
-        self.dialogs.answers["Enregistrer"] = "Oui"
+        self.dialogs.answers[UNSAVED] = "Enregistrer"
         self.assertTrue(window._close_tab(0))
         with fitz.open(self.a) as doc:
             self.assertEqual(added_texts(doc), ["TRAVAIL"])
@@ -479,22 +561,14 @@ class TabsTest(LibraryCase):
         self.assertTrue(event.isAccepted())
 
     def test_quitting_during_a_batch(self):
-        window = self.open_library()
-        started = threading.Event()
-
-        def engine(_in, _out, cancelled=None, **_options):
-            started.set()
-            while not cancelled():
-                pass
-            raise ocr.OcrCancelled()
-        self.dialogs.answers["OCR"] = "Oui"
-        self.choose(self.a)
-        with mock.patch.object(ocr, "ocr_document", engine):
-            window.ocr_selection()
-            self.wait_until(started.is_set)
-            window.close()
-        self.assertFalse(window._ocr_worker.isRunning())
-        self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
+        stuck = make_pdf(self.path("bloque.pdf"))
+        window = self.open_library(stuck)
+        self.during_task(lambda _box: window.close())
+        self.dialogs.answers["OCR"] = BatchTest.REPLACE
+        self.choose(stuck)
+        window.ocr_selection()
+        self.assertFalse(window.isVisible())
+        self.assertEqual(self.files(), ["a.pdf", "b.pdf", "bloque.pdf"])
 
 
 if __name__ == "__main__":

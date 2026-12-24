@@ -10,9 +10,12 @@ laisse donc toujours un fichier complet, l'ancien ou le nouveau.
 
 from __future__ import annotations
 
+import glob
 import os
+import re
 import tempfile
 import time
+from typing import Optional
 
 
 class FileLocked(OSError):
@@ -42,6 +45,14 @@ def temporary_beside(path: str) -> str:
     return tmp
 
 
+def sweep(path: str) -> None:
+    """Efface les temporaires qu'un traitement interrompu a laissés à côté."""
+    folder, name = os.path.split(os.path.abspath(path))
+    for leftover in glob.glob(os.path.join(glob.escape(folder),
+                                           f"~{glob.escape(name)}.*.tmp")):
+        discard(leftover)
+
+
 def replace(src: str, dst: str, attempts: int = 6, delay: float = 0.3) -> None:
     """Met `src` à la place de `dst`, en réessayant : un antivirus ou OneDrive
     tient parfois un fichier une fraction de seconde. Lève `FileLocked`."""
@@ -66,3 +77,41 @@ def write_bytes(path: str, data: bytes) -> None:
         replace(tmp, path)
     finally:
         discard(tmp)
+
+
+# --------------------------------------------------------------------------- #
+#  Noms et emplacements
+# --------------------------------------------------------------------------- #
+def data_folder() -> str:
+    """Dossier de données de l'application, créé au besoin."""
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    folder = os.path.join(base, "PDFManager")
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
+def with_suffix(path: str, suffix: str) -> str:
+    """« contrat.pdf » et « _ocr » donnent « contrat_ocr.pdf »."""
+    base, extension = os.path.splitext(path)
+    return f"{base}{suffix}{extension or '.pdf'}"
+
+
+def free_name(path: str) -> str:
+    """Ce chemin s'il est libre, sinon « contrat (2).pdf », etc. : une copie
+    n'écrase jamais un fichier existant."""
+    base, extension = os.path.splitext(path)
+    number = 2
+    while os.path.exists(path):
+        path, number = f"{base} ({number}){extension}", number + 1
+    return path
+
+
+def name_problem(name: str) -> Optional[str]:
+    """Ce qui empêche Windows d'accepter ce nom de fichier, ou None."""
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        return 'Un nom de fichier ne peut pas contenir < > : " / \\ | ? *'
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name):
+        return f"« {name} » est un nom réservé par Windows."
+    if name != name.strip() or name.endswith("."):
+        return "Un nom de fichier ne peut pas finir par un point ou une espace."
+    return None

@@ -1,0 +1,45 @@
+"""Processus de traitement des tests : le vrai déroulement, sans Tesseract.
+
+Le nom du document commande ce qui lui arrive :
+
+    bloque*.pdf    le traitement n'aboutit jamais, il faut l'annuler
+    plante*.pdf    le processus s'arrête net, comme dans un plantage natif
+    echec*.pdf     le traitement lève une erreur
+
+L'OCR des autres écrit « TEXTE RECONNU » sur leur première page.
+"""
+
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pdf_manager import files, jobs, ocr  # noqa: E402
+
+
+def recognise(doc, progress, **_options):
+    progress(0.5, "Reconnaissance de la page 1")
+    doc[0].insert_text((72, 500), "TEXTE RECONNU")
+    return "fra"
+
+
+def obedient(work):
+    def run(item, options, progress):
+        name = os.path.basename(item["path"])
+        if name.startswith("bloque"):
+            if "out" in item:                # interrompu en pleine écriture
+                files.temporary_beside(item["out"])
+            progress(0.5, "bloqué")
+            time.sleep(60)
+        if name.startswith("plante"):
+            os._exit(3)
+        if name.startswith("echec"):
+            raise ValueError("moteur en panne")
+        return work(item, options, progress)
+    return run
+
+
+ocr.recognise = recognise
+jobs.KINDS.update({kind: obedient(work) for kind, work in jobs.KINDS.items()})
+raise SystemExit(jobs.main())

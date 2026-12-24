@@ -45,19 +45,19 @@ curseur, agir sur la sélection de texte, ou effacer une famille d'annotations.
 Toutes sont de vraies annotations PDF, conservées à l'enregistrement et
 modifiables d'une session à l'autre.
 
-Le document est édité en mémoire ; « Enregistrer sous… » écrit un nouveau PDF
-compressé (proposition de nom, option de suppression de la source). OCR possible.
+Le document est édité en mémoire. « Enregistrer » (Ctrl+S) remplace le fichier,
+« Enregistrer sous… » (Ctrl+Maj+S) en écrit un autre ; l'OCR ajoute au document
+ouvert une couche de texte cherchable, à enregistrer ensuite.
 """
 
 from __future__ import annotations
 
 import math
 import os
-import tempfile
 from typing import List, Optional
 
 import fitz
-from PySide6.QtCore import Qt, QMimeData, QPointF, QRect, QSize, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QMimeData, QPointF, QRect, QSize, QTimer, Signal
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDrag, QImage, QKeySequence, QMouseEvent,
     QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QIcon,
@@ -65,12 +65,14 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QListWidget, QListWidgetItem, QListView,
     QToolBar, QFileDialog, QMessageBox, QStackedWidget, QScrollArea, QWidget,
-    QVBoxLayout, QLabel, QMenu, QProgressDialog, QComboBox, QToolButton,
+    QVBoxLayout, QLabel, QMenu, QComboBox, QToolButton,
     QButtonGroup, QFrame, QHBoxLayout, QDialog, QDialogButtonBox, QFormLayout,
-    QPlainTextEdit, QCheckBox, QInputDialog, QLineEdit,
+    QPlainTextEdit, QCheckBox,
 )
 
-from . import document, files, icons, ocr, pdf_ops, printing
+from . import (
+    dialogs, document, files, icons, ocr, pages, pdf_ops, printing, tasks,
+)
 
 # Presse-papiers de pages, partagé par toutes les visionneuses : permet de
 # copier/couper des pages d'un document et de les coller dans le même
@@ -203,32 +205,6 @@ def color_swatch(rgb, size: int = 18) -> QIcon:
         p.drawLine(3, size - 4, size - 4, 3)
     p.end()
     return QIcon(pm)
-
-
-class OcrWorker(QThread):
-    progress = Signal(int, int, str)
-    done = Signal(str)
-    failed = Signal(str)
-
-    cancelled = Signal()
-
-    def __init__(self, in_path: str, out_path: str):
-        super().__init__()
-        self.in_path = in_path
-        self.out_path = out_path
-
-    def run(self):
-        try:
-            lang = ocr.ocr_document(
-                self.in_path, self.out_path,
-                progress=lambda c, t, m: self.progress.emit(c, t, m),
-                cancelled=self.isInterruptionRequested,
-            )
-            self.done.emit(lang)
-        except ocr.OcrCancelled:
-            self.cancelled.emit()
-        except Exception as e:
-            self.failed.emit(str(e))
 
 
 class _InsertGap(QWidget):
@@ -1005,8 +981,8 @@ class ViewerWindow(QMainWindow):
         super().__init__()
         self.path = path
         self.library = library
-        self._password = ""                    # mot de passe saisi à l'ouverture
-        self.doc = self._open_document(path)   # document de travail (en mémoire)
+        # Document de travail, en mémoire, et mot de passe pour le rouvrir.
+        self.doc, self.password = dialogs.open_document(self, path)
         self._zoom = 1.0
         self._dirty = False
         self._insert_pos: Optional[int] = None   # point d'insertion du collage
@@ -1026,8 +1002,7 @@ class ViewerWindow(QMainWindow):
         # Annotation reprise (outil de reprise) et sélection de texte courante.
         self._picked: Optional[dict] = None
         self._text_sel: Optional[dict] = None
-        self._ocr_worker: Optional[OcrWorker] = None
-        self._progress: Optional[QProgressDialog] = None
+        self._signature_waived = False    # l'utilisateur accepte de l'invalider
 
         self._refresh_title()
         self.resize(960, 820)
@@ -1064,35 +1039,33 @@ class ViewerWindow(QMainWindow):
         self.stack.setCurrentWidget(self.cont_area)
         self._update_status()
 
-    def _open_document(self, path: str) -> "fitz.Document":
-        """Ouvre le PDF, en demandant le mot de passe s'il est protégé.
-        Lève une exception si l'utilisateur renonce ou se trompe 3 fois."""
-        try:
-            return document.open_file(path)
-        except document.PasswordError:
-            pass
-        for _attempt in range(3):
-            password, ok = QInputDialog.getText(
-                self, "Document protégé",
-                f"« {os.path.basename(path)} » est protégé.\n"
-                "Mot de passe :", QLineEdit.Password)
-            if not ok:
-                break
-            try:
-                doc = document.open_file(path, password)
-            except document.PasswordError:
-                continue
-            self._password = password      # réutilisé pour rouvrir le document
-            return doc
-        raise document.PasswordError("Mot de passe manquant ou incorrect.")
-
     def _adopt(self, data: bytes):
         """Poursuit le travail sur ce contenu (document compacté ou cherchable)."""
-        fresh = document.open_bytes(data, self._password)
+        fresh = document.open_bytes(data, self.password)
         self.doc.close()
         self.doc = fresh
-        self._picked = self._text_sel = None
+        self._picked = self._text_sel = None    # objets de l'ancien document
+        self._refresh_overlays()
+
+    def reload(self):
+        """Relit le fichier, qu'un traitement vient de remplacer."""
+        with open(self.path, "rb") as f:
+            self._adopt(f.read())
+        self._set_modified(False)
         self._reload_views()
+
+    def set_path(self, path: str):
+        """Le fichier a changé de nom ou de dossier."""
+        self.path = path
+        self._refresh_title()
+
+    @property
+    def modified(self) -> bool:
+        return self._dirty
+
+    def _set_modified(self, modified: bool):
+        self._dirty = modified
+        self._refresh_title()
 
     # ----------------------------------------------------------------- UI --
     @property
@@ -1134,6 +1107,24 @@ class ViewerWindow(QMainWindow):
         tb.setIconSize(QSize(28, 28))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
+
+        # En tête de barre : l'enregistrement reste visible quelle que soit la
+        # largeur de la fenêtre. Les raccourcis sont ceux de la fenêtre
+        # principale, actifs où que soit le focus.
+        self.act_save = QAction(icons.icon("save"), "Enregistrer", self)
+        self.act_save.setToolTip("Enregistrer le document  (Ctrl+S)")
+        self.act_save.triggered.connect(lambda: self.save())
+        act_save_as = QAction("Enregistrer sous…\tCtrl+Maj+S", self)
+        act_save_as.triggered.connect(lambda: self.save_as())
+        save_btn = QToolButton(self)
+        save_btn.setDefaultAction(self.act_save)
+        save_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        save_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        save_menu = QMenu(save_btn)
+        save_menu.addAction(act_save_as)
+        save_btn.setMenu(save_menu)
+        tb.addWidget(save_btn)
+        tb.addSeparator()
 
         # Sélecteur d'affichage : 2 boutons-icônes radio dans un cadre commun.
         seg = QFrame()
@@ -1434,11 +1425,6 @@ class ViewerWindow(QMainWindow):
         self.act_print.triggered.connect(self.print_document)
         self.addAction(self.act_print)
 
-        act_save = QAction(icons.icon("save"), "Enregistrer", self)
-        act_save.setToolTip("Enregistrer sous…")
-        act_save.triggered.connect(self.save_as)
-        tb.addAction(act_save)
-
     # -------------------------------------------------------- Zoom --
     def _apply_zoom(self):
         self._zoom = max(ZOOM_MIN, min(ZOOM_MAX, self._zoom))
@@ -1675,44 +1661,29 @@ class ViewerWindow(QMainWindow):
         return sorted(i.data(Qt.UserRole) for i in self.page_list.selectedItems())
 
     def _mark_dirty(self):
-        self._dirty = True
-        self._refresh_title()
+        self._set_modified(True)
 
     # ---------------------------------------------- Réorganisation (drag) --
     def _move_pages(self, sources: List[int], position: int):
         """Déplace les pages `sources` juste avant la position `position`
         (glisser-déposer, mode continu ou vignettes)."""
-        moving = sorted({s for s in sources if 0 <= s < self.doc.page_count})
-        if not moving:
-            return
-        position = max(0, min(position, self.doc.page_count))
-        remaining = [i for i in range(self.doc.page_count) if i not in moving]
-        dest = position - sum(1 for s in moving if s < position)
-        order = remaining[:dest] + moving + remaining[dest:]
-        if order == list(range(self.doc.page_count)):
+        moved = pages.move(self.doc, sources, position)
+        if not moved:
             return                       # dépôt au même endroit : rien à faire
-        try:
-            self.doc.select(order)
-        except Exception as e:
-            QMessageBox.critical(self, "Déplacement",
-                                 f"Échec du déplacement :\n{e}")
-            return
         self._clear_insert_pos()
         self._mark_dirty()
         self._reload_views()
         # Re-sélectionne les pages déplacées à leur nouvelle position.
         self.page_list.clearSelection()
-        for i in range(dest, dest + len(moving)):
-            item = self._item_for_index(i)
-            if item is not None:
-                item.setSelected(True)
+        for index in moved:
+            self._item_for_index(index).setSelected(True)
         self._refresh_cont_highlight()
-        self.statusBar().showMessage(f"{len(moving)} page(s) déplacée(s).")
+        self.statusBar().showMessage(f"{len(moved)} page(s) déplacée(s).")
 
     # --------------------------------------------------------- Rotation --
     def rotate(self, angle: int):
         targets = self._selected_indices() or list(range(self.doc.page_count))
-        pdf_ops.rotate_doc_pages(self.doc, targets, angle)
+        pages.rotate(self.doc, targets, angle)
         self._mark_dirty()
         self._reload_views()
         scope = "sélection" if self.page_list.selectedItems() else "tout le document"
@@ -1746,7 +1717,7 @@ class ViewerWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         ) != QMessageBox.Yes:
             return
-        pdf_ops.delete_doc_pages(self.doc, sel)
+        pages.delete(self.doc, sel)
         self._clear_insert_pos()
         self._mark_dirty()
         self._reload_views()
@@ -2448,7 +2419,7 @@ class ViewerWindow(QMainWindow):
             )
             return
         try:
-            data = pdf_ops.copy_pages_to_bytes(self.doc, sel)
+            data = pages.copy(self.doc, sel)
         except Exception as e:
             QMessageBox.critical(self, "Copier", f"Échec de la copie :\n{e}")
             return
@@ -2474,13 +2445,13 @@ class ViewerWindow(QMainWindow):
             )
             return
         try:
-            data = pdf_ops.copy_pages_to_bytes(self.doc, sel)
+            data = pages.copy(self.doc, sel)
         except Exception as e:
             QMessageBox.critical(self, "Couper", f"Échec de la coupe :\n{e}")
             return
         _PAGE_CLIPBOARD.update(
             data=data, count=len(sel), source=os.path.basename(self.path))
-        pdf_ops.delete_doc_pages(self.doc, sel)
+        pages.delete(self.doc, sel)
         self._clear_insert_pos()
         self._mark_dirty()
         self._reload_views()
@@ -2507,7 +2478,7 @@ class ViewerWindow(QMainWindow):
                 at = (max(sel) + 1) if sel else self.doc.page_count
         at = max(0, min(at, self.doc.page_count))
         try:
-            n = pdf_ops.paste_pages_from_bytes(self.doc, _PAGE_CLIPBOARD["data"], at)
+            n = pages.paste(self.doc, _PAGE_CLIPBOARD["data"], at)
         except Exception as e:
             QMessageBox.critical(self, "Coller", f"Échec du collage :\n{e}")
             return
@@ -2561,9 +2532,9 @@ class ViewerWindow(QMainWindow):
         elif chosen == a_paste_a:
             self.paste_pages(at=row + 1)
         elif chosen == a_rcw:
-            pdf_ops.rotate_doc_pages(self.doc, [idx], 90); self._mark_dirty(); self._reload_views()
+            pages.rotate(self.doc, [idx], 90); self._mark_dirty(); self._reload_views()
         elif chosen == a_rccw:
-            pdf_ops.rotate_doc_pages(self.doc, [idx], 270); self._mark_dirty(); self._reload_views()
+            pages.rotate(self.doc, [idx], 270); self._mark_dirty(); self._reload_views()
         elif chosen == a_print:
             self.print_selected_pages()
         elif chosen == a_del:
@@ -2576,37 +2547,38 @@ class ViewerWindow(QMainWindow):
             self._split_at(row, before=False)
 
     def _split_at(self, row: int, before: bool):
-        order = self._current_order()
+        """Écrit deux documents à côté de l'original : les pages avant la
+        coupure, puis les suivantes."""
         cut = row if before else row + 1
-        first, second = order[:cut], order[cut:]
-        if not first or not second:
-            QMessageBox.information(
-                self, "Découpe impossible", "La découpe créerait un document vide."
-            )
+        if not 0 < cut < self.doc.page_count:
+            dialogs.inform(self, "Découpe impossible",
+                           "La découpe créerait un document vide.")
             return
-        base, ext = os.path.splitext(self.path)
-        out1, out2 = f"{base}_partie1{ext}", f"{base}_partie2{ext}"
-        existing = [os.path.basename(f) for f in (out1, out2) if os.path.exists(f)]
-        if existing and QMessageBox.question(
-            self, "Fichiers existants",
-            "Ces fichiers existent déjà et seront remplacés :\n\n"
-            + "\n".join(existing) + "\n\nContinuer ?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        ) != QMessageBox.Yes:
-            return
+        outputs = [files.with_suffix(self.path, suffix)
+                   for suffix in ("_partie1", "_partie2")]
+        existing = [os.path.basename(path) for path in outputs if os.path.exists(path)]
+        if existing:
+            choice = dialogs.choose(
+                self, "Fichiers existants",
+                "Ces fichiers existent déjà :\n\n" + "\n".join(existing),
+                "Garder les deux versions", "Remplacer")
+            if choice is None:
+                return
+            if choice != "Remplacer":
+                outputs = [files.free_name(path) for path in outputs]
         try:
-            pdf_ops.save_doc_pages(self.doc, first, out1)
-            pdf_ops.save_doc_pages(self.doc, second, out2)
-        except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Échec de la découpe :\n{e}")
+            for path, data in zip(outputs, pages.split(self.doc, cut, self.password)):
+                files.write_bytes(path, data)
+        except Exception as error:
+            dialogs.fail(self, "Découpe", f"Échec de la découpe :\n{error}", error)
             return
         if self.library:
-            self.library.notify_new_file(out1)
-            self.library.notify_new_file(out2)
-        QMessageBox.information(
+            for path in outputs:
+                self.library.notify_new_file(path)
+        dialogs.inform(
             self, "Découpe terminée",
-            f"Deux documents créés (compressés) :\n{out1}\n{out2}"
-        )
+            "Deux documents ont été créés à côté de l'original :\n\n"
+            + "\n".join(os.path.basename(path) for path in outputs))
 
     # -------------------------------------------------------- Imprimer --
     def _printable(self, only_selection: bool = False):
@@ -2670,169 +2642,83 @@ class ViewerWindow(QMainWindow):
         printing.preview_pages(self, self._printable(), title=self.tab_title())
 
     # ----------------------------------------------------- Enregistrer --
-    def save_as(self):
-        original = self.path
+    def save(self) -> bool:
+        """Remplace le fichier du document (Ctrl+S). Renvoie False si le travail
+        n'est pas enregistré."""
+        if not self.modified:
+            self.statusBar().showMessage("Aucune modification à enregistrer.")
+            return True
+        if document.is_signed(self.doc) and not self._signature_waived:
+            choice = dialogs.choose(
+                self, "Document signé",
+                "Ce document porte une signature électronique. L'enregistrer "
+                "avec vos modifications la rend invalide.",
+                "Enregistrer une copie…", "Enregistrer quand même")
+            if choice is None:
+                return False
+            if choice == "Enregistrer une copie…":
+                return self.save_as()
+            self._signature_waived = True
+        return self._write(self.path)
 
-        # Une seule question : remplacer l'original, ou choisir un autre nom.
-        resp = QMessageBox.question(
-            self, "Enregistrer",
-            "Remplacer le fichier original ?\n\n"
-            "Oui  : écrase le fichier d'origine.\n"
-            "Non  : choisir un autre nom de fichier.",
-            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
-            QMessageBox.Yes,
-        )
-        if resp == QMessageBox.Cancel:
-            return
+    def save_as(self) -> bool:
+        """Enregistre sous un autre nom, que l'onglet suit ensuite."""
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Enregistrer sous",
+            files.free_name(files.with_suffix(self.path, "_modifie")),
+            "Fichiers PDF (*.pdf)")
+        if not path:
+            return False
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        return self._write(path)
 
-        if resp == QMessageBox.Yes:
-            out_path = original
-        else:
-            suggested = pdf_ops.suggest_name_from(original, suffix="_modifie")
-            start_path = os.path.join(os.path.dirname(original), suggested)
-            out_path, _ = QFileDialog.getSaveFileName(
-                self, "Enregistrer sous", start_path, "Fichiers PDF (*.pdf)"
-            )
-            if not out_path:
-                return
-            if not out_path.lower().endswith(".pdf"):
-                out_path += ".pdf"
-
+    def _write(self, path: str) -> bool:
         try:
             data = document.to_bytes(self.doc)
             self._adopt(data)
-        except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Échec de l'enregistrement :\n{e}")
-            return
-        try:
-            files.write_bytes(out_path, data)
-        except OSError as e:
-            QMessageBox.critical(
+            files.write_bytes(path, data)
+        except Exception as error:
+            dialogs.fail(
                 self, "Enregistrement impossible",
-                f"{e}\n\nVos modifications sont conservées dans cette fenêtre. "
-                "Fermez l'autre programme puis réessayez, ou enregistrez sous "
-                "un autre nom."
-            )
-            return
-
-        self.path = out_path
-        self._dirty = False
-        self._refresh_title()
-        if os.path.abspath(original) != os.path.abspath(out_path):
-            self.pathChanged.emit(original, out_path)
-
-        # La liste et la vignette de la bibliothèque suivent.
+                f"{error}\n\nVos modifications sont conservées dans cette "
+                "fenêtre : réessayez, ou enregistrez sous un autre nom.", error)
+            return False
+        previous = self.path
+        self.path = path
+        self._set_modified(False)
+        if os.path.abspath(previous) != os.path.abspath(path):
+            self.pathChanged.emit(previous, path)
         if self.library:
-            self.library.notify_new_file(out_path)
-
-        self.statusBar().showMessage(f"Enregistré : {out_path}")
+            self.library.notify_new_file(path)       # vignette à jour
+        self.statusBar().showMessage(f"Enregistré : {path}")
+        return True
 
     # ------------------------------------------------------------- OCR --
     def run_ocr(self):
+        """Rend cherchable le document ouvert, modifications comprises."""
         if not ocr.is_available():
-            QMessageBox.warning(
-                self, "OCR indisponible",
-                "Le moteur Tesseract est introuvable. Placez-le dans le dossier "
-                "'tesseract/' (voir README) ou installez Tesseract-OCR."
-            )
+            dialogs.warn(self, "OCR indisponible", ocr.MISSING_ENGINE)
             return
-        original = self.path
-        # Meme logique que l'enregistrement : remplacer l'original ou choisir un nom.
-        resp = QMessageBox.question(
-            self, "OCR",
-            "Remplacer le fichier original par sa version cherchable (OCR) ?\n\n"
-            "Oui  : écrase le fichier d'origine.\n"
-            "Non  : choisir un autre nom de fichier.",
-            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
-        )
-        if resp == QMessageBox.Cancel:
+        outcome = tasks.run(self, "OCR en cours", "ocr", [{
+            "path": self.path, "password": self.password,
+            "data": document.snapshot(self.doc)}])
+        if self.doc.is_closed:
+            return                                   # l'application se ferme
+        if outcome.cancelled:
+            self.statusBar().showMessage(
+                "OCR annulé : le document n'a pas été modifié.")
             return
-        if resp == QMessageBox.Yes:
-            out_path = original
-        else:
-            suggested = pdf_ops.suggest_name_from(original, suffix="_ocr")
-            start = os.path.join(os.path.dirname(original), suggested)
-            out_path, _ = QFileDialog.getSaveFileName(
-                self, "Enregistrer le PDF cherchable (OCR)", start, "Fichiers PDF (*.pdf)"
-            )
-            if not out_path:
-                return
-            if not out_path.lower().endswith(".pdf"):
-                out_path += ".pdf"
-
-        # OCR sur l'état courant (édité) du document : source dans un temporaire.
-        fd, self._ocr_src_tmp = tempfile.mkstemp(prefix="pdfm_ocr_", suffix=".pdf")
-        os.close(fd)
-        try:
-            pdf_ops.save_doc_pages(self.doc, self._current_order(), self._ocr_src_tmp)
-        except Exception as e:
-            files.discard(self._ocr_src_tmp)
-            QMessageBox.critical(self, "Erreur", f"Préparation OCR échouée :\n{e}")
+        result = outcome.results[0]
+        if result["status"] != "done":
+            dialogs.fail(self, "Erreur OCR", f"Échec de l'OCR :\n{result['error']}")
             return
-        self._ocr_final = out_path
-        self._ocr_out_tmp = out_path + ".ocr_tmp.pdf"
-        self._progress = QProgressDialog("Préparation de l'OCR…", "Annuler", 0, 100, self)
-        self._progress.setWindowTitle("OCR en cours")
-        self._progress.setWindowModality(Qt.WindowModal)
-        self._progress.setMinimumDuration(0)
-        self._progress.setValue(0)
-        self._ocr_worker = OcrWorker(self._ocr_src_tmp, self._ocr_out_tmp)
-        self._ocr_worker.progress.connect(self._on_ocr_progress)
-        self._ocr_worker.done.connect(self._on_ocr_done)
-        self._ocr_worker.failed.connect(self._on_ocr_failed)
-        self._ocr_worker.cancelled.connect(self._on_ocr_cancelled)
-        self._progress.canceled.connect(self._ocr_worker.requestInterruption)
-        self._ocr_worker.start()
-
-    def _on_ocr_progress(self, current, total, message):
-        if self._progress is None:
-            return
-        if total > 0:
-            self._progress.setMaximum(total)
-            self._progress.setValue(current)
-        self._progress.setLabelText(message)
-
-    def _on_ocr_cancelled(self):
-        files.discard(getattr(self, "_ocr_src_tmp", ""))
-        files.discard(getattr(self, "_ocr_out_tmp", ""))
-        self.statusBar().showMessage("OCR annulé — le document n'a pas été modifié.")
-
-    def _on_ocr_done(self, lang):
-        if self._progress:
-            self._progress.close()
-        final = getattr(self, "_ocr_final", None)
-        out_tmp = getattr(self, "_ocr_out_tmp", None)
-        files.discard(getattr(self, "_ocr_src_tmp", ""))
-        if not final or not out_tmp:
-            return
-
-        try:
-            files.replace(out_tmp, final)
-        except OSError as e:
-            files.discard(out_tmp)
-            QMessageBox.critical(self, "Enregistrement impossible",
-                                 f"{e}\n\nLe document n'a pas été modifié.")
-            return
-
-        if os.path.abspath(final) == os.path.abspath(self.path):
-            with open(final, "rb") as f:
-                self._adopt(f.read())
-            self._dirty = False
-            self._refresh_title()
-
-        if self.library:
-            self.library.notify_new_file(final)
-        QMessageBox.information(
-            self, "OCR terminé",
-            f"Document cherchable créé (langue : {lang}) et compressé :\n{final}"
-        )
-
-    def _on_ocr_failed(self, msg):
-        if self._progress:
-            self._progress.close()
-        files.discard(getattr(self, "_ocr_src_tmp", ""))
-        files.discard(getattr(self, "_ocr_out_tmp", ""))
-        QMessageBox.critical(self, "Erreur OCR", f"Échec de l'OCR :\n{msg}")
+        self._adopt(result["data"])
+        self._mark_dirty()
+        self._reload_views()
+        self.statusBar().showMessage(
+            f"Texte reconnu (langue : {result['language']}). Enregistrez le "
+            "document pour le conserver (Ctrl+S).")
 
     # ----------------------------------------------------------- Cycle --
     def closeEvent(self, event):

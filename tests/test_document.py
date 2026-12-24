@@ -7,9 +7,12 @@ from unittest import mock
 import fitz
 
 import support
-from support import FileCase, describe, make_encrypted, make_pdf, make_restricted, make_rich_pdf
+from support import (
+    FileCase, added_texts, describe, make_encrypted, make_pdf, make_restricted,
+    make_rich_pdf,
+)
 
-from pdf_manager import document, files
+from pdf_manager import document, files, pdf_ops
 
 
 class FilesTest(FileCase):
@@ -38,6 +41,31 @@ class FilesTest(FileCase):
         with mock.patch("time.sleep", side_effect=lambda _s: holder.close()):
             files.write_bytes(target, b"neuf")
         self.assertEqual(os.path.getsize(target), 4)
+
+    def test_leftovers_of_an_interrupted_write(self):
+        target = self.path("a [1].pdf")
+        files.write_bytes(target, b"contenu")
+        files.temporary_beside(target)
+        files.temporary_beside(self.path("autre.pdf"))
+        files.sweep(target)
+        self.assertEqual([name[:7] for name in self.files()], ["a [1].p", "~autre."])
+
+    def test_copies_never_overwrite(self):
+        copy = files.with_suffix(self.path("a.b.pdf"), "_ocr")
+        self.assertEqual(copy, self.path("a.b_ocr.pdf"))
+        self.assertEqual(files.free_name(copy), copy)
+        for number in (2, 3):
+            files.write_bytes(files.free_name(copy), b"x")
+            self.assertEqual(files.free_name(copy), self.path(f"a.b_ocr ({number}).pdf"))
+
+    def test_names_windows_refuses(self):
+        for name in ("a/b.pdf", "a\\b.pdf", "c:a.pdf", "a?.pdf", "CON.pdf", "lpt1.pdf",
+                     " a.pdf", "a.pdf.", "a\tb.pdf"):
+            with self.subTest(name):
+                self.assertTrue(files.name_problem(name))
+        for name in ("Contrat (2) – été.pdf", "console.pdf", "a.b.pdf"):
+            with self.subTest(name):
+                self.assertIsNone(files.name_problem(name))
 
     def test_failed_write_leaves_nothing_behind(self):
         with self.assertRaises(OSError):
@@ -85,6 +113,19 @@ class DocumentTest(FileCase):
         saved = document.open_bytes(document.to_bytes(limited))
         self.assertTrue(saved.metadata["encryption"])
         self.assertFalse(saved.permissions & fitz.PDF_PERM_PRINT)
+
+    def test_damaged_document_is_still_saved(self):
+        """La compaction refuse certains documents que MuPDF sait pourtant
+        ouvrir : le travail doit être enregistré quand même."""
+        doc = document.open_file(make_rich_pdf(self.path("a.pdf")))
+        doc.update_object(doc[1].xref, "null")
+        damaged = document.open_bytes(document.snapshot(doc))
+        with self.assertRaises(Exception):
+            damaged.tobytes(**document.SAVE_OPTIONS)
+        pdf_ops.add_text_box(damaged, 0, (50, 300), "TRAVAIL")
+        saved = document.open_bytes(document.to_bytes(damaged))
+        self.assertEqual(added_texts(saved), ["TRAVAIL"])
+        self.assertEqual(len(saved.get_toc()), 3)
 
     def test_unreadable_content(self):
         for content in (b"", b"pas un pdf"):

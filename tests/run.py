@@ -1,10 +1,10 @@
-"""Lance les tests : un processus par module, en parallèle.
+"""Lance les tests : un processus par classe de tests, en parallèle.
 
     python tests/run.py                  toute la suite
     python tests/run.py viewer ocr       seulement ces modules
     python tests/run.py --couverture     mesure aussi les lignes exécutées
 
-Un plantage de Qt ou de MuPDF n'emporte ainsi que le module concerné, et la
+Un plantage de Qt ou de MuPDF n'emporte ainsi que la classe concernée, et la
 suite complète tient en quelques secondes. Code de sortie 0 si tout réussit.
 """
 
@@ -26,13 +26,13 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PACKAGE = os.path.join(ROOT, "pdf_manager")
-TIMEOUT = 100                     # secondes, par module
+TIMEOUT = 100                     # secondes, par classe
 
 
 # --------------------------------------------------------------------------- #
-#  Processus fils : un module de tests
+#  Processus fils : une classe de tests
 # --------------------------------------------------------------------------- #
-def run_module(name: str, report_path: str, coverage: bool) -> int:
+def run_class(name: str, report_path: str, coverage: bool) -> int:
     sys.path[:0] = [ROOT, HERE]
     # Un test bloqué (boîte de dialogue qui attend) dit où, au lieu de se taire.
     faulthandler.dump_traceback_later(TIMEOUT - 10, exit=True)
@@ -86,12 +86,28 @@ def _watch_lines() -> dict:
 # --------------------------------------------------------------------------- #
 #  Processus principal : lancement et synthèse
 # --------------------------------------------------------------------------- #
+def test_classes(module: str) -> list:
+    """« test_files.WriteTest », … : les classes d'un module qui ont des tests,
+    les leurs ou ceux d'une classe dont elles héritent."""
+    with open(os.path.join(HERE, module + ".py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    found = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            own = any(isinstance(item, ast.FunctionDef) and item.name.startswith("test")
+                      for item in node.body)
+            inherited = any(getattr(base, "id", "") in found for base in node.bases)
+            if own or inherited:
+                found[node.name] = f"{module}.{node.name}"
+    return list(found.values())
+
+
 def launch(name: str, folder: str, coverage: bool) -> dict:
     report_path = os.path.join(folder, name + ".json")
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
     start = time.monotonic()
     command = [sys.executable, "-W", "ignore", os.path.abspath(__file__),
-               "--module", name, report_path] + ["--couverture"] * coverage
+               "--classe", name, report_path] + ["--couverture"] * coverage
     try:
         done = subprocess.run(command, capture_output=True, text=True, cwd=ROOT,
                               encoding="utf-8", errors="replace", env=env,
@@ -106,7 +122,7 @@ def launch(name: str, folder: str, coverage: bool) -> dict:
         with open(report_path, encoding="utf-8") as f:
             report = json.load(f)
     else:
-        output += f"\nLe module s'est arrêté sans verdict (code {code})."
+        output += f"\nArrêt sans verdict (code {code})."
     report.update(name=name, output=output, seconds=time.monotonic() - start)
     return report
 
@@ -143,24 +159,26 @@ def show_coverage(reports) -> None:
 def main(argv) -> int:
     coverage = "--couverture" in argv
     argv = [arg for arg in argv if arg != "--couverture"]
-    if argv[:1] == ["--module"]:
-        return run_module(argv[1], argv[2], coverage)
+    if argv[:1] == ["--classe"]:
+        return run_class(argv[1], argv[2], coverage)
 
-    names = [f"test_{arg.removeprefix('test_')}" for arg in argv] or sorted(
+    modules = [f"test_{arg.removeprefix('test_')}" for arg in argv] or sorted(
         os.path.splitext(os.path.basename(path))[0]
         for path in glob.glob(os.path.join(HERE, "test_*.py")))
-    # Le plus long d'abord : les petits modules comblent les places libres.
-    names.sort(key=lambda name: -os.path.getsize(os.path.join(HERE, name + ".py")))
+    # Modules les plus gros d'abord : les petits comblent les places libres.
+    modules.sort(key=lambda name: -os.path.getsize(os.path.join(HERE, name + ".py")))
+    names = [name for module in modules for name in test_classes(module)]
     start = time.monotonic()
     workers = max(2, min(len(names), (os.cpu_count() or 4) // 2))
     with tempfile.TemporaryDirectory(prefix="pdfm_run_") as folder, \
             concurrent.futures.ThreadPoolExecutor(workers) as pool:
         reports = list(pool.map(lambda name: launch(name, folder, coverage), names))
 
-    for report in sorted(reports, key=lambda r: r["name"]):
-        state = "échec" if report["failures"] else "ok"
-        print(f"  {report['name']:20}{report['run']:4} tests  {state:6}"
-              f"{report['seconds']:6.1f} s")
+    for module in sorted(modules):
+        group = [r for r in reports if r["name"].startswith(module + ".")]
+        state = "échec" if any(r["failures"] for r in group) else "ok"
+        print(f"  {module:20}{sum(r['run'] for r in group):4} tests  {state:6}"
+              f"{max((r['seconds'] for r in group), default=0):6.1f} s")
     for report in reports:
         if report["failures"]:
             print(f"\n===== {report['name']} =====\n{report['output'].strip()}")

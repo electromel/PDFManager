@@ -73,6 +73,12 @@ QToolBar QToolButton:pressed {
     background: #DDE1EB;
 }
 
+/* Flèche qui donne accès aux boutons repliés : la marge ci-dessus est plus
+   large que ce bouton et la rendait invisible. */
+QToolBar QToolButton#qt_toolbar_ext_button {
+    padding: 0;
+}
+
 /* Outil actif (surligneur, texte, dessin) : l'état enfoncé doit se voir. */
 QToolBar QToolButton:checked {
     background: #1B3461;

@@ -2,13 +2,14 @@
 
 import os
 import unittest
+from unittest import mock
 
 import fitz
 
 import support
-from support import FileCase, make_encrypted, make_scan, page_texts
+from support import FileCase, make_scan
 
-from pdf_manager import ocr
+from pdf_manager import document, ocr
 
 
 def recognised(*lines, left=100, top=100, width=400, height=30) -> dict:
@@ -69,38 +70,44 @@ class TextLayerTest(unittest.TestCase):
 
 @unittest.skipUnless(ocr.is_available(), "Tesseract absent")
 class EngineTest(FileCase):
+    def recognise(self, path, progress=None):
+        doc = document.open_file(path)
+        self.addCleanup(doc.close)
+        return doc, ocr.recognise(doc, progress, download=False)
+
     def test_scan_becomes_searchable(self):
-        source = make_scan(self.path("a.pdf"), [
+        steps = []
+        doc, language = self.recognise(make_scan(self.path("a.pdf"), [
             "Le contrat de bail commercial est valable\n"
             "pendant cinq ans à compter de la signature",
-            "Deuxième page du contrat"])
-        steps = []
-        language = ocr.ocr_document(source, self.path("out.pdf"),
-                                    progress=lambda *step: steps.append(step))
-        first, second = page_texts(self.path("out.pdf"))
-        self.assertIn("contrat de bail commercial", first)
-        self.assertIn("contrat", second)
+            "Deuxième page du contrat"]), lambda *step: steps.append(step))
+        self.assertIn("contrat de bail commercial", doc[0].get_text())
+        self.assertIn("contrat", doc[1].get_text())
         self.assertEqual(language, "fra")
-        self.assertEqual(steps[-1][:2], (2, 2))
+        self.assertEqual(steps[-1], (0.5, "Reconnaissance de la page 2 sur 2…"))
 
-    def test_cancel_writes_nothing(self):
-        source = make_scan(self.path("a.pdf"), ["un", "deux"])
-        with self.assertRaises(ocr.OcrCancelled):
-            ocr.ocr_document(source, self.path("out.pdf"), cancelled=lambda: True)
+    def test_nothing_is_written_to_the_disk(self):
+        """Une page numérisée ne doit pas traîner dans le dossier temporaire."""
+        with mock.patch.dict(os.environ, TEMP=self.dir, TMP=self.dir):
+            self.recognise(make_scan(self.path("a.pdf")))
         self.assertEqual(self.files(), ["a.pdf"])
 
-    def test_unreadable_and_protected_sources(self):
-        with self.assertRaises(Exception):
-            ocr.ocr_document(self.path("absent.pdf"), self.path("out.pdf"))
-        with self.assertRaises(Exception):
-            ocr.ocr_document(make_encrypted(self.path("a.pdf")), self.path("out.pdf"))
-        self.assertFalse(os.path.exists(self.path("out.pdf")))
+    def test_engine_failure_is_reported(self):
+        with self.assertRaisesRegex(RuntimeError, "moteur OCR a échoué"):
+            ocr._run_engine(ocr._find_tesseract(), self.dir, b"pas une image", "fra")
 
     @support.known_defect("O2")
     def test_existing_text_is_not_doubled(self):
-        support.make_pdf(self.path("a.pdf"), 1, "Le contrat est valable en Suisse")
-        ocr.ocr_document(self.path("a.pdf"), self.path("out.pdf"))
-        self.assertEqual(page_texts(self.path("out.pdf"))[0].count("contrat"), 1)
+        doc, _language = self.recognise(support.make_pdf(
+            self.path("a.pdf"), 1, "Le contrat est valable en Suisse"))
+        self.assertEqual(doc[0].get_text().count("contrat"), 1)
+
+
+class EngineOutputTest(unittest.TestCase):
+    def test_table_columns(self):
+        table = "level\tleft\tconf\ttext\r\n4\t10\t-1\n5\t12\t96.5\tété\n\n"
+        self.assertEqual(ocr._columns(table), {
+            "level": [4, 5], "left": [10, 12], "conf": [-1, 96.5], "text": ["", "été"]})
 
 
 class LanguageTest(unittest.TestCase):

@@ -45,11 +45,15 @@ def _document(folder: str) -> str:
     return f"{os.path.getsize(path)} octets"
 
 
-def _optimise(folder: str) -> str:
-    from . import optimize
-    result = optimize.optimize_file(os.path.join(folder, "essai.pdf"),
-                                    os.path.join(folder, "optimise.pdf"),
-                                    compress="max")
+def _process(folder: str) -> str:
+    """Optimise un document dans un processus séparé, comme l'application."""
+    from PySide6.QtWidgets import QApplication
+    from . import tasks
+    QApplication.instance() or QApplication(sys.argv[:1])
+    outcome = tasks.run(None, "Essai", "optimise", [{
+        "path": os.path.join(folder, "essai.pdf"),
+        "out": os.path.join(folder, "optimise.pdf")}], compress="max")
+    result = outcome.results[0]
     assert result["status"] == "done", result["error"]
     return f"{result['size_before']} -> {result['size_after']} octets"
 
@@ -57,21 +61,20 @@ def _optimise(folder: str) -> str:
 def _recognition(folder: str) -> str:
     """Numérise une page puis la rend cherchable avec le moteur livré."""
     import fitz
-    from . import ocr
+    from . import document, ocr, tasks
     engine = ocr._find_tesseract()
     assert engine and engine.startswith(ocr._app_root()), f"moteur : {engine}"
-    ocr._TESSDATA_URLS.clear()             # rien ne doit être téléchargé
     source, scan = fitz.open(), fitz.open()
     source.new_page().insert_text((72, 100), TEXT, fontsize=16)
     page = scan.new_page()
     page.insert_image(page.rect, pixmap=source[0].get_pixmap(dpi=150))
-    path = os.path.join(folder, "numerise.pdf")
-    scan.save(path)
-    language = ocr.ocr_document(path, os.path.join(folder, "cherchable.pdf"))
-    with fitz.open(os.path.join(folder, "cherchable.pdf")) as done:
-        text = done[0].get_text()
+    # Document transmis en mémoire, et aucun téléchargement permis.
+    result = tasks.run(None, "Essai", "ocr", [{
+        "path": "numerise.pdf", "data": scan.tobytes()}], download=False).results[0]
+    assert result["status"] == "done", result["error"]
+    text = document.open_bytes(result["data"])[0].get_text()
     assert "contrat" in text and "commercial" in text, f"texte lu : {text!r}"
-    assert language == "fra", f"langue détectée : {language}"
+    assert result["language"] == "fra", f"langue détectée : {result['language']}"
     return " ".join(text.split())
 
 
@@ -111,7 +114,7 @@ def _printing(folder: str) -> str:
 
 
 CHECKS = [("Versions", _versions), ("Document", _document),
-          ("Optimisation", _optimise), ("OCR", _recognition),
+          ("Traitement", _process), ("OCR", _recognition),
           ("Fenêtre", _window), ("Impression", _printing)]
 
 

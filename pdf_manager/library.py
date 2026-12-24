@@ -16,24 +16,29 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal, QSize, QThread, QTimer
-from PySide6.QtGui import QAction, QPixmap, QFont, QKeySequence
+import fitz
+from PySide6.QtCore import QFile, Qt, Signal, QSize, QTimer
+from PySide6.QtGui import QAction, QPixmap, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame, QLabel, QVBoxLayout, QWidget, QScrollArea, QMainWindow,
     QFileDialog, QMessageBox, QToolBar, QInputDialog, QSizePolicy,
-    QProgressDialog, QLineEdit, QDialog, QListWidget, QListWidgetItem,
+    QLineEdit, QDialog, QListWidget, QListWidgetItem,
     QHBoxLayout, QPushButton, QTabWidget, QSplitter, QMenu,
     QCheckBox, QComboBox, QGroupBox, QRadioButton, QTreeWidget,
     QTreeWidgetItem, QHeaderView, QGridLayout,
 )
 
-from . import files, ocr, optimize, pdf_ops, printing
-from .flowlayout import FlowLayout
-from . import icons
+from . import (
+    dialogs, document, files, icons, ocr, optimize, pdf_ops, printing, tasks,
+)
 from . import __version__, BUILD_DATE
+from .flowlayout import FlowLayout
+from .jobs import explain
 
 THUMB_MAX = 260
 CARD_W = 300
+
+UNSAVED = "Modifications non enregistrées"
 
 
 def norm_path(path: str) -> str:
@@ -346,114 +351,6 @@ class OptimizeReportDialog(QDialog):
         return item
 
 
-class OptimizeWorker(QThread):
-    """Optimisation de plusieurs documents en arrière-plan."""
-    progress = Signal(int, int, str)   # fichiers traités, total, message
-    done = Signal(list)                # liste de comptes rendus
-    failed = Signal(str)
-
-    def __init__(self, paths, settings):
-        super().__init__()
-        self.paths = list(paths)
-        self.settings = dict(settings)
-
-    def run(self):
-        try:
-            total = len(self.paths)
-            results = []
-            for index, path in enumerate(self.paths):
-                if self.isInterruptionRequested():
-                    # Les documents non traités figurent quand même au rapport :
-                    # sinon ils disparaissent sans que l'on sache pourquoi.
-                    results += [optimize.cancelled_result(p)
-                                for p in self.paths[index:]]
-                    break
-                self.progress.emit(index, total, os.path.basename(path))
-                out_path = (None if self.settings["replace"]
-                            else optimize.copy_path_for(path))
-                results.append(optimize.optimize_file(
-                    path, out_path,
-                    deep_check=self.settings["deep_check"],
-                    repair=self.settings["repair"],
-                    clean=self.settings["clean"],
-                    compress=self.settings["compress"],
-                    progress=lambda message, _i=index:
-                        self.progress.emit(_i, total, message),
-                ))
-            self.progress.emit(total, total, "Terminé")
-            self.done.emit(results)
-        except Exception as e:
-            self.failed.emit(str(e))
-
-
-class MultiOcrWorker(QThread):
-    """OCR de plusieurs documents en arrière-plan (un fichier *_ocr.pdf par source)."""
-    progress = Signal(int, int, str)   # pages traitées, pages totales, message
-    done = Signal(list)                # chemins créés
-    failed = Signal(str)
-
-    def __init__(self, paths, replace=True):
-        super().__init__()
-        self.paths = list(paths)
-        self.replace = replace
-        # Retenu ici : Qt oublie la demande d'interruption dès que le fil finit.
-        self.cancelled = False
-
-    @staticmethod
-    def _safe_replace(src, dst):
-        try:
-            files.replace(src, dst)
-            return True
-        except OSError:
-            return False
-
-    def run(self):
-        try:
-            totals = [(p, max(1, pdf_ops.page_count(p))) for p in self.paths]
-            total_pages = sum(n for _, n in totals) or 1
-            outputs = []
-            base_done = 0
-            for p, n in totals:
-                name = os.path.basename(p)
-
-                def cb(c, t, m, _bd=base_done, _name=name):
-                    self.progress.emit(_bd + max(0, c), total_pages, f"{_name} — {m}")
-
-                if self.replace:
-                    # OCR vers un temporaire, puis remplacement de l'original.
-                    tmp = p + ".ocr_tmp.pdf"
-                    try:
-                        ocr.ocr_document(p, tmp, progress=cb,
-                                         cancelled=self.isInterruptionRequested)
-                    except BaseException:
-                        files.discard(tmp)
-                        raise
-                    if self._safe_replace(tmp, p):
-                        outputs.append(p)
-                    else:
-                        # repli : si l'original est verrouille, on garde une copie _ocr
-                        alt = os.path.join(
-                            os.path.dirname(p), pdf_ops.suggest_name_from(p, "_ocr")
-                        )
-                        if self._safe_replace(tmp, alt):
-                            outputs.append(alt)
-                else:
-                    out = os.path.join(
-                        os.path.dirname(p), pdf_ops.suggest_name_from(p, "_ocr")
-                    )
-                    ocr.ocr_document(p, out, progress=cb,
-                                     cancelled=self.isInterruptionRequested)
-                    outputs.append(out)
-                base_done += n
-            self.done.emit(outputs)
-        except ocr.OcrCancelled:
-            # Les documents déjà traités restent valables : on les signale.
-            self.cancelled = True
-            self.done.emit(outputs)
-        except Exception as e:
-            self.failed.emit(str(e))
-
-
 class PdfCard(QFrame):
     """Vignette cliquable représentant un document PDF."""
 
@@ -627,6 +524,10 @@ class LibraryWindow(QMainWindow):
         self._thumb_queue: List[PdfCard] = []   # vignettes restant à dessiner
 
         self._build_toolbar()
+        # Enregistrer agit sur le document affiché, où que soit le focus.
+        QShortcut(QKeySequence.Save, self, lambda: self._save_current("save"))
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self,
+                  lambda: self._save_current("save_as"))
 
         # Zone de défilement avec galerie de vignettes
         self.container = QWidget()
@@ -719,7 +620,7 @@ class LibraryWindow(QMainWindow):
         tb.addAction(self.act_select_all)
 
         self.act_remove = QAction(icons.icon("trash"), "", self)
-        self.act_remove.setToolTip("Retirer de la liste (option : supprimer du disque)")
+        self.act_remove.setToolTip("Retirer de la liste ou mettre à la corbeille")
         self.act_remove.triggered.connect(self.remove_selected)
         tb.addAction(self.act_remove)
 
@@ -857,58 +758,50 @@ class LibraryWindow(QMainWindow):
         self._remove_paths(targets)
 
     def _remove_paths(self, targets):
-        """Propose de retirer de la liste (défaut) ou supprimer aussi du disque."""
-        if not targets:
-            return
-        box = QMessageBox(self)
-        box.setWindowTitle("Retirer le(s) document(s)")
-        box.setText(
-            f"{len(targets)} document(s).\n\nQue souhaitez-vous faire ?"
-        )
-        btn_list = box.addButton("Retirer de la liste", QMessageBox.AcceptRole)
-        btn_disk = box.addButton("Supprimer aussi du disque", QMessageBox.DestructiveRole)
-        box.addButton("Annuler", QMessageBox.RejectRole)
-        box.setDefaultButton(btn_list)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked not in (btn_list, btn_disk):
-            return
-        delete_disk = clicked is btn_disk
-        if delete_disk:
-            confirm = QMessageBox.question(
-                self, "Confirmer la suppression",
-                f"Supprimer définitivement {len(targets)} fichier(s) du disque ?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if confirm != QMessageBox.Yes:
-                return
+        """Propose de retirer de la liste (défaut) ou de mettre à la corbeille."""
+        names = "\n".join(os.path.basename(path) for path in targets[:10])
+        if len(targets) > 10:
+            names += f"\n… et {len(targets) - 10} autres"
+        choice = dialogs.choose(
+            self, "Retirer des documents", f"{names}\n\nQue souhaitez-vous faire ?",
+            "Retirer de la liste", "Mettre à la corbeille")
+        if choice == "Retirer de la liste":
+            for path in targets:
+                if self._close_tab_for_path(path):   # sinon : travail à garder
+                    self._forget(path)
+        elif choice == "Mettre à la corbeille":
+            self._recycle(targets)
 
-        undeleted: List[str] = []
-        for p in targets:
-            if not self._close_tab_for_path(p):    # modifications à conserver
+    def _recycle(self, targets):
+        """Met des fichiers à la corbeille de Windows. Un fichier qui n'a pas pu
+        y aller reste dans la liste."""
+        stuck = []
+        for path in targets:
+            if not self._close_tab_for_path(path):
                 continue
-            if delete_disk:
-                try:
-                    os.remove(p)
-                except OSError:
-                    undeleted.append(os.path.basename(p))
-            card = self._cards.pop(p, None)
-            if card:
-                self.flow.removeWidget(card)
-                card.deleteLater()
-            if p in self._order:
-                self._order.remove(p)
-            if p in self._selection:
-                self._selection.remove(p)
+            if QFile.moveToTrash(path) or not os.path.exists(path):
+                self._forget(path)
+            else:
+                stuck.append(os.path.basename(path))
+        if stuck:
+            dialogs.warn(
+                self, "Suppression incomplète",
+                "Ces fichiers n'ont pas pu être mis à la corbeille (ouverts dans "
+                "un autre programme, ou sur un disque sans corbeille). Ils "
+                "restent en place :\n\n" + "\n".join(stuck))
+
+    def _forget(self, path: str):
+        """Retire un document de la liste, sans toucher au fichier."""
+        card = self._cards.pop(path, None)
+        if card:
+            self.flow.removeWidget(card)
+            card.deleteLater()
+        if path in self._order:
+            self._order.remove(path)
+        if path in self._selection:
+            self._selection.remove(path)
         self._refresh_badges()
         self._update_empty_hint()
-        if undeleted:
-            QMessageBox.warning(
-                self, "Suppression incomplète",
-                "Ces fichiers n'ont pas pu être supprimés du disque (ouverts "
-                "dans un autre programme ?). Ils ne sont plus dans la liste :\n\n"
-                + "\n".join(undeleted)
-            )
 
     # ----------------------------------------------- Menu contextuel carte --
     def _card_context_menu(self, path, global_pos):
@@ -953,19 +846,29 @@ class LibraryWindow(QMainWindow):
             return
         if not new_name.lower().endswith(".pdf"):
             new_name += ext if ext else ".pdf"
+        if new_name == base:
+            return
+        problem = files.name_problem(new_name)
         new_path = os.path.join(os.path.dirname(path), new_name)
-        if os.path.abspath(new_path) == os.path.abspath(path):
-            return
-        if os.path.exists(new_path):
-            QMessageBox.warning(self, "Renommer", "Un fichier de ce nom existe déjà.")
-            return
-        if not self._close_tab_for_path(path):    # libère le verrou si ouvert
+        # Un simple changement de casse désigne le même fichier pour Windows.
+        if not problem and os.path.normcase(new_path) != os.path.normcase(path) \
+                and os.path.exists(new_path):
+            problem = "Un fichier de ce nom existe déjà."
+        if problem:
+            dialogs.warn(self, "Renommer", problem)
             return
         try:
             os.rename(path, new_path)
-        except OSError as e:
-            QMessageBox.critical(self, "Renommer", f"Échec du renommage :\n{e}")
+        except OSError as error:
+            dialogs.fail(self, "Renommer",
+                         f"« {base} » n'a pas pu être renommé. Il est peut-être "
+                         "ouvert dans un autre programme.", error)
             return
+        panel = self._open_tabs.pop(path, None)
+        if panel is not None:                     # l'onglet suit, travail compris
+            self._open_tabs[new_path] = panel
+            panel.set_path(new_path)
+            self.tabs.setTabToolTip(self.tabs.indexOf(panel), new_path)
         card = self._cards.pop(path, None)
         if card:
             card.path = new_path
@@ -1011,12 +914,10 @@ class LibraryWindow(QMainWindow):
             return
         try:
             panel = ViewerWindow(path, library=self)
-        except Exception as e:
-            QMessageBox.critical(
-                self, "Ouverture impossible",
-                f"Le document n'a pas pu être ouvert :\n{os.path.basename(path)}"
-                f"\n\n{e}"
-            )
+        except Exception as error:
+            dialogs.fail(self, "Ouverture impossible",
+                         f"« {os.path.basename(path)} » n'a pas pu être ouvert."
+                         f"\n\n{explain(error)}", error)
             return
         idx = self.tabs.addTab(panel, panel.tab_title())
         self.tabs.setTabToolTip(idx, path)
@@ -1042,27 +943,23 @@ class LibraryWindow(QMainWindow):
     def _confirm_discard(self, panel) -> bool:
         """Propose d'enregistrer un document modifié avant de le fermer.
         Renvoie False si l'utilisateur renonce à fermer."""
-        if not getattr(panel, "_dirty", False):
+        if not panel.modified:
             return True
         self.tabs.setCurrentWidget(panel)
-        name = os.path.basename(getattr(panel, "path", "") or "document")
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Modifications non enregistrées")
-        box.setText(f"« {name} » a été modifié.\n\nEnregistrer les modifications "
-                    "avant de fermer ?")
-        btn_save = box.addButton("Enregistrer…", QMessageBox.AcceptRole)
-        btn_drop = box.addButton("Ne pas enregistrer", QMessageBox.DestructiveRole)
-        box.addButton("Annuler", QMessageBox.RejectRole)
-        box.setDefaultButton(btn_save)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is btn_drop:
-            return True
-        if clicked is btn_save:
-            panel.save_as()
-            return not panel._dirty          # enregistrement annulé ou échoué
-        return False
+        choice = dialogs.choose(
+            self, UNSAVED,
+            f"« {os.path.basename(panel.path)} » a été modifié.\n\n"
+            "Enregistrer les modifications avant de fermer ?",
+            "Enregistrer", "Ne pas enregistrer", icon=QMessageBox.Warning)
+        if choice == "Enregistrer":
+            return panel.save()
+        return choice is not None
+
+    def _save_current(self, action: str):
+        """Ctrl+S et Ctrl+Maj+S : le document de l'onglet affiché."""
+        panel = self.tabs.currentWidget()
+        if panel is not None:
+            getattr(panel, action)()
 
     def _close_tab(self, index: int) -> bool:
         panel = self.tabs.widget(index)
@@ -1103,13 +1000,7 @@ class LibraryWindow(QMainWindow):
             if not self._confirm_discard(self.tabs.widget(index)):
                 event.ignore()
                 return
-        # Un traitement en arrière-plan détruit en cours de route fait planter
-        # l'application : on demande l'arrêt et on l'attend.
-        for name in ("_ocr_worker", "_opt_worker"):
-            worker = getattr(self, name, None)
-            if worker is not None and worker.isRunning():
-                worker.requestInterruption()
-                worker.wait(15000)
+        tasks.cancel_all()
         self._thumb_queue.clear()              # vignettes encore à dessiner
         for index in range(self.tabs.count()):
             try:
@@ -1178,150 +1069,147 @@ class LibraryWindow(QMainWindow):
             card.reload()
             self.statusBar().showMessage(f"Vignette mise à jour : {os.path.basename(path)}")
 
-    def notify_removed_file(self, path: str):
-        """Retire de la bibliothèque un fichier source supprimé."""
-        path = norm_path(path)
-        # ferme d'abord l'onglet ouvert sur ce fichier (libère le verrou)
-        self._close_tab_for_path(path)
-        card = self._cards.pop(path, None)
-        if card:
-            self.flow.removeWidget(card)
-            card.deleteLater()
-        if path in self._order:
-            self._order.remove(path)
-        if path in self._selection:
-            self._selection.remove(path)
-        self._refresh_badges()
-        self._update_empty_hint()
+    # ------------------------------------------------ Avant un traitement --
+    def _prepare(self, paths: List[str], in_place: bool) -> List[dict]:
+        """Documents prêts à être traités, avec leur mot de passe.
+
+        Le travail en cours dans les onglets est enregistré d'abord, et les
+        documents signés sont écartés si l'utilisateur veut les laisser
+        intacts. La liste est vide s'il renonce."""
+        if not self._save_open_work(paths, in_place):
+            return []
+        items, signed = [], []
+        for path in paths:
+            panel = self._open_tabs.get(path)
+            password = panel.password if panel else ""
+            try:
+                with fitz.open(path) as doc:
+                    if doc.needs_pass and not doc.authenticate(password):
+                        password = dialogs.ask_password(self, path)
+                        doc.authenticate(password or "")
+                    if not doc.is_encrypted and document.is_signed(doc):
+                        signed.append(path)
+            except Exception:
+                pass                         # illisible : le traitement le dira
+            items.append({"path": path, "password": password})
+        if signed and in_place:
+            choice = dialogs.choose(
+                self, "Documents signés",
+                "Ces documents portent une signature électronique, que le "
+                "traitement rendrait invalide :\n\n"
+                + "\n".join(os.path.basename(path) for path in signed),
+                "Les laisser intacts", "Les traiter quand même")
+            if choice is None:
+                return []
+            if choice == "Les laisser intacts":
+                items = [item for item in items if item["path"] not in signed]
+        return items
+
+    def _save_open_work(self, paths: List[str], in_place: bool) -> bool:
+        """Un traitement lit le fichier du disque : que faire des modifications
+        encore à l'écran ? Renvoie False si l'utilisateur renonce."""
+        modified = [self._open_tabs[path] for path in paths
+                    if path in self._open_tabs and self._open_tabs[path].modified]
+        if not modified:
+            return True
+        choices = ["Enregistrer et continuer"]
+        if not in_place:                     # sinon elles seraient perdues
+            choices.append("Continuer sans elles")
+        choice = dialogs.choose(
+            self, UNSAVED, "Ces documents ont des modifications non enregistrées :"
+            "\n\n" + "\n".join(os.path.basename(panel.path) for panel in modified),
+            *choices, icon=QMessageBox.Warning)
+        if choice == "Enregistrer et continuer":
+            return all(panel.save() for panel in modified)
+        return choice is not None
+
+    def _show_result(self, path: str):
+        """Un traitement a écrit ce fichier : onglet et vignette suivent."""
+        panel = self._open_tabs.get(norm_path(path))
+        if panel is not None:
+            panel.reload()
+        self.notify_new_file(path)
 
     # --------------------------------------------------------- OCR multi --
     def ocr_selection(self):
         if not self._selection:
-            QMessageBox.information(
-                self, "OCR",
-                "Sélectionnez d'abord un ou plusieurs documents à océriser."
-            )
+            dialogs.inform(self, "OCR",
+                           "Sélectionnez d'abord un ou plusieurs documents.")
             return
         self._run_ocr_on(list(self._selection))
 
     def _run_ocr_on(self, paths):
-        """Lance l'OCR sur une liste de documents (sélection ou menu contextuel)."""
-        if not paths:
-            return
+        """Rend cherchables des documents (sélection ou menu contextuel)."""
         if not ocr.is_available():
-            QMessageBox.warning(
-                self, "OCR indisponible",
-                "Le moteur Tesseract est introuvable. Placez-le dans le dossier "
-                "'tesseract/' (voir README) ou installez Tesseract-OCR."
-            )
+            dialogs.warn(self, "OCR indisponible", ocr.MISSING_ENGINE)
             return
-        replace = (
-            QMessageBox.question(
-                self, "OCR",
-                "Remplacer le(s) fichier(s) original(aux) par leur version cherchable (OCR) ?\n\n"
-                "Oui : écrase les fichiers.\n"
-                "Non : crée des copies suffixées _ocr.",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-            ) == QMessageBox.Yes
-        )
-        self._ocr_progress = QProgressDialog(
-            "Préparation de l'OCR…", "Annuler", 0, 100, self
-        )
-        self._ocr_progress.setWindowTitle("OCR en cours")
-        self._ocr_progress.setWindowModality(Qt.WindowModal)
-        self._ocr_progress.setMinimumDuration(0)
-        self._ocr_progress.setValue(0)
-
-        self._ocr_worker = MultiOcrWorker(list(paths), replace=replace)
-        self._ocr_worker.progress.connect(self._on_ocr_progress)
-        self._ocr_worker.done.connect(self._on_ocr_done)
-        self._ocr_worker.failed.connect(self._on_ocr_failed)
-        self._ocr_progress.canceled.connect(self._ocr_worker.requestInterruption)
-        self._ocr_worker.start()
-
-    def _on_ocr_progress(self, done_pages, total_pages, message):
-        if not hasattr(self, "_ocr_progress") or self._ocr_progress is None:
+        choice = dialogs.choose(
+            self, "OCR",
+            f"Rendre {len(paths)} document(s) cherchable(s) par reconnaissance "
+            "du texte.", "Remplacer les originaux", "Créer des copies")
+        if choice is None:
             return
-        self._ocr_progress.setMaximum(total_pages)
-        self._ocr_progress.setValue(done_pages)
-        self._ocr_progress.setLabelText(message)
-
-    def _on_ocr_done(self, outputs):
-        if getattr(self, "_ocr_progress", None):
-            self._ocr_progress.close()
-        for out in outputs:
-            self.notify_new_file(out)
+        in_place = choice == "Remplacer les originaux"
+        items = self._prepare(paths, in_place)
+        for item in items:
+            item["out"] = item["path"] if in_place else files.free_name(
+                files.with_suffix(item["path"], "_ocr"))
+        if not items:
+            return
+        outcome = tasks.run(self, "OCR en cours", "ocr", items)
+        done = [r for r in outcome.results if r["status"] == "done"]
+        for result in done:
+            self._show_result(result["out_path"])
         self.clear_selection()
-        cancelled = self._ocr_worker.cancelled
-        QMessageBox.information(
-            self, "OCR interrompu" if cancelled else "OCR terminé",
-            f"{len(outputs)} document(s) cherchable(s) créé(s) et compressé(s)."
-            + (" Les documents restants n'ont pas été traités." if cancelled else "")
-        )
 
-    def _on_ocr_failed(self, msg):
-        if getattr(self, "_ocr_progress", None):
-            self._ocr_progress.close()
-        QMessageBox.critical(self, "Erreur OCR", f"Échec de l'OCR :\n{msg}")
+        lines = [f"{len(done)} document(s) cherchable(s) sur {len(items)}."]
+        lines += [f"« {os.path.basename(item['path'])} » est verrouillé par un autre "
+                  "programme : sa version cherchable est dans "
+                  f"« {os.path.basename(result['out_path'])} »."
+                  for item, result in zip(items, outcome.results)
+                  if result["status"] == "done" and result["out_path"] != item["out"]]
+        lines += [f"« {os.path.basename(result['path'])} » : {result['error']}"
+                  for result in outcome.results if result["status"] != "done"]
+        if outcome.cancelled:
+            lines.append("Les documents restants n'ont pas été traités.")
+        report = dialogs.inform if len(lines) == 1 else dialogs.warn
+        report(self, "OCR interrompu" if outcome.cancelled else "OCR terminé",
+               "\n\n".join(lines))
 
     # -------------------------------------------------------- Optimiser --
     def optimize_selection(self):
         if not self._selection:
-            QMessageBox.information(
-                self, "Optimiser",
-                "Sélectionnez d'abord un ou plusieurs documents à optimiser."
-            )
+            dialogs.inform(self, "Optimiser",
+                           "Sélectionnez d'abord un ou plusieurs documents.")
             return
         self._run_optimize_on(list(self._selection))
 
     def _run_optimize_on(self, paths):
         """Contrôle / réparation / nettoyage / compression d'une liste de PDF."""
-        if not paths:
+        dialog = OptimizeDialog(len(paths), self)
+        if dialog.exec() != QDialog.Accepted:
             return
-        dlg = OptimizeDialog(len(paths), self)
-        if dlg.exec() != QDialog.Accepted:
+        settings = dialog.settings()
+        in_place = settings.pop("replace")
+        items = self._prepare(paths, in_place)
+        for item in items:
+            item["out"] = item["path"] if in_place else files.free_name(
+                files.with_suffix(item["path"], optimize.COPY_SUFFIX))
+        if not items:
             return
-        settings = dlg.settings()
-
-        if settings["replace"]:
-            # Un document ouvert verrouille son fichier : impossible de le
-            # remplacer, et l'onglet afficherait de toute façon l'ancienne
-            # version.
-            for path in paths:
-                if not self._close_tab_for_path(path):
-                    return                    # modifications à conserver
-
-        self._opt_progress = QProgressDialog(
-            "Préparation…", "Annuler", 0, len(paths), self
-        )
-        self._opt_progress.setWindowTitle("Optimisation en cours")
-        self._opt_progress.setWindowModality(Qt.WindowModal)
-        self._opt_progress.setMinimumDuration(0)
-        self._opt_progress.setValue(0)
-
-        self._opt_worker = OptimizeWorker(paths, settings)
-        self._opt_worker.progress.connect(self._on_optimize_progress)
-        self._opt_worker.done.connect(self._on_optimize_done)
-        self._opt_worker.failed.connect(self._on_optimize_failed)
-        self._opt_progress.canceled.connect(self._opt_worker.requestInterruption)
-        self._opt_worker.start()
-
-    def _on_optimize_progress(self, done_files, total_files, message):
-        if getattr(self, "_opt_progress", None) is None:
-            return
-        self._opt_progress.setMaximum(total_files)
-        self._opt_progress.setValue(done_files)
-        self._opt_progress.setLabelText(message)
-
-    def _on_optimize_done(self, results):
-        if getattr(self, "_opt_progress", None):
-            self._opt_progress.close()
-        for result in results:
-            if result["status"] == "done" and result["out_path"]:
-                self.notify_new_file(result["out_path"])
+        outcome = tasks.run(self, "Optimisation en cours", "optimise", items,
+                            **settings)
+        # Un traitement arrêté net n'a pas pu rédiger son compte rendu, et les
+        # documents annulés y figurent aussi : aucun ne disparaît sans raison.
+        results = [r if "steps" in r else optimize.failed_result(r["path"], r["error"])
+                   for r in outcome.results]
+        results += [optimize.cancelled_result(item["path"])
+                    for item in items[len(results):]]
+        changed = [r for r in results if r["status"] == "done"]
+        for result in changed:
+            self._show_result(result["out_path"])
         self.clear_selection()
 
-        changed = [r for r in results if r["status"] == "done"]
         saved = sum(max(0, r["size_before"] - r["size_after"]) for r in changed)
         stuck = [r for r in results if r["status"] in ("failed", "cancelled")]
         message = (
@@ -1332,13 +1220,6 @@ class LibraryWindow(QMainWindow):
             message += f" {len(stuck)} n'ont pas abouti (voir le rapport)."
         self.statusBar().showMessage(message)
         OptimizeReportDialog(results, self).exec()
-
-    def _on_optimize_failed(self, msg):
-        if getattr(self, "_opt_progress", None):
-            self._opt_progress.close()
-        QMessageBox.critical(
-            self, "Erreur", f"Échec de l'optimisation :\n{msg}"
-        )
 
     # -------------------------------------------------------- Impression --
     def print_selection(self):
@@ -1363,23 +1244,12 @@ class LibraryWindow(QMainWindow):
             )
             return
 
-        # Un document ouvert dans un onglet peut avoir été modifié sans être
-        # enregistré : c'est la version du disque qui part à l'impression.
-        modified = [os.path.basename(p) for p in paths
-                    if getattr(self._open_tabs.get(p), "_dirty", False)]
-        if modified and QMessageBox.question(
-            self, "Modifications non enregistrées",
-            "Ces documents ont des modifications non enregistrées :\n\n"
-            + "\n".join(modified)
-            + "\n\nC'est la version enregistrée sur le disque qui sera "
-              "imprimée. Continuer ?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        ) != QMessageBox.Yes:
+        items = self._prepare(paths, in_place=False)
+        if not items:
             return
-
         title = (os.path.basename(paths[0]) if len(paths) == 1
                  else f"{len(paths)} documents")
-        printed, failed = printing.print_files(self, paths, title=title)
+        printed, failed = printing.print_files(self, items, title=title)
 
         if failed:
             QMessageBox.warning(
@@ -1419,48 +1289,43 @@ class LibraryWindow(QMainWindow):
                 "Sélectionnez au moins DEUX documents (dans l'ordre voulu) à fusionner."
             )
             return
-        sources = list(self._selection)
-        suggested = pdf_ops.suggest_name_from(sources[0], suffix="_fusion")
-        start_dir = os.path.dirname(sources[0])
-        out_path, _ = QFileDialog.getSaveFileName(
+        items = self._prepare(list(self._selection), in_place=False)
+        locked = [os.path.basename(item["path"]) for item in items
+                  if item["password"] is None]
+        if locked:
+            dialogs.warn(self, "Fusion", "Sans leur mot de passe, ces documents ne "
+                         "peuvent pas être fusionnés :\n\n" + "\n".join(locked))
+        if locked or not items:
+            return
+        out_path, _filter = QFileDialog.getSaveFileName(
             self, "Enregistrer le document fusionné",
-            os.path.join(start_dir, suggested), "Fichiers PDF (*.pdf)"
-        )
+            files.free_name(files.with_suffix(items[0]["path"], "_fusion")),
+            "Fichiers PDF (*.pdf)")
         if not out_path:
             return
         if not out_path.lower().endswith(".pdf"):
             out_path += ".pdf"
+        out_path = norm_path(out_path)
 
-        delete_sources = (
-            QMessageBox.question(
-                self, "Supprimer les sources ?",
-                "Supprimer les documents source d'origine après la fusion ?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            ) == QMessageBox.Yes
-        )
-
-        try:
-            pdf_ops.merge_files(sources, out_path)
-        except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Échec de la fusion :\n{e}")
+        outcome = tasks.run(self, "Fusion en cours", "merge",
+                            [{"path": out_path, "out": out_path, "sources": items}])
+        if outcome.cancelled:
+            self.statusBar().showMessage("Fusion annulée.")
             return
-
-        if delete_sources:
-            for p in sources:
-                if os.path.abspath(p) == os.path.abspath(out_path):
-                    continue
-                # ferme l'onglet ouvert sur ce fichier (sinon suppression bloquée)
-                if not self._close_tab_for_path(p):
-                    continue                  # modifications à conserver
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
-                self.notify_removed_file(p)
-
+        result = outcome.results[0]
+        if result["status"] != "done":
+            dialogs.fail(self, "Fusion", f"Échec de la fusion :\n{result['error']}")
+            return
         self.clear_selection()
-        self.notify_new_file(out_path)
-        QMessageBox.information(
-            self, "Fusion terminée",
-            f"Document fusionné et compressé :\n{out_path}"
-        )
+        self._show_result(out_path)
+
+        text = f"« {os.path.basename(out_path)} » réunit {len(items)} documents."
+        if any(item["password"] for item in items):
+            text += ("\n\nIl n'est pas protégé par un mot de passe, contrairement "
+                     "à certains documents d'origine.")
+        sources = [item["path"] for item in items if item["path"] != out_path]
+        if dialogs.choose(
+                self, "Fusion terminée", text + "\n\nQue faire des documents d'origine ?",
+                "Les garder", "Les mettre à la corbeille",
+                icon=QMessageBox.Information, cancel="") == "Les mettre à la corbeille":
+            self._recycle(sources)

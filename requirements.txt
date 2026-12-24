@@ -11,10 +11,7 @@ shiboken6==6.12.0
 # Lecture, rendu et modification des PDF
 PyMuPDF==1.28.2
 
-# OCR : pont vers tesseract.exe (embarqué, voir README) et détection de langue
-pytesseract==0.3.13
-Pillow==12.3.0
-packaging==26.4
+# OCR : détection de la langue (le moteur tesseract.exe est embarqué, voir README)
 langdetect==1.0.9
 six==1.17.0
 
@@ -22,6 +19,7 @@ six==1.17.0
 pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.11
 altgraph==0.17.5
+packaging==26.4
 pefile==2024.8.26
 pywin32-ctypes==0.2.3
 setuptools==84.2.1

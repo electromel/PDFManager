@@ -8,13 +8,13 @@ import fitz
 
 import support
 from support import (
-    PASSWORD, QtCase, add_field, added_texts, describe, make_encrypted,
-    make_pdf, make_rich_pdf, make_scan, page_texts,
+    PASSWORD, QtCase, add_field, added_texts, describe, make_damaged,
+    make_encrypted, make_pdf, make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton
 
 from pdf_manager import ocr, pdf_ops, viewer
 
@@ -92,6 +92,14 @@ class OpeningTest(ViewerCase):
         self.dialogs.inputs = ["faux", PASSWORD]
         panel = self.open(path)
         self.assertIn("confidentiel", panel.doc[0].get_text())
+
+    def test_damaged_document_can_be_edited_and_saved(self):
+        path = make_damaged(self.path("a.pdf"))
+        self.open(path)
+        self.panel.rotate(90)
+        self.assertTrue(self.panel.save())
+        with fitz.open(path) as doc:
+            self.assertFalse(doc.is_repaired)
 
     def test_wrong_or_cancelled_password(self):
         path = make_encrypted(self.path("a.pdf"))
@@ -217,10 +225,20 @@ class PagesTest(ViewerCase):
         self.assertEqual(len(page_texts(self.path("a_partie1.pdf"))), 2)
         self.assertEqual(len(page_texts(self.path("a_partie2.pdf"))), 2)
         self.assertEqual(self.panel.doc.page_count, 4)
-        self.dialogs.answers["Fichiers existants"] = "Non"
-        before = os.stat(self.path("a_partie1.pdf")).st_mtime_ns
-        self.panel._split_at(0, before=False)
-        self.assertEqual(os.stat(self.path("a_partie1.pdf")).st_mtime_ns, before)
+
+    def test_split_again(self):
+        """Des parties déjà découpées ne sont jamais écrasées sans accord."""
+        self.panel._split_at(1, before=False)
+        parts = [self.path("a_partie1.pdf"), self.path("a_partie2.pdf")]
+        for answer, first, count in (("Annuler", 2, 3),
+                                     ("Garder les deux versions", 2, 5),
+                                     ("Remplacer", 1, 5)):
+            with self.subTest(answer):
+                self.dialogs.answers["Fichiers existants"] = answer
+                self.panel._split_at(0, before=False)
+                self.assertEqual(len(page_texts(parts[0])), first)
+                self.assertEqual(len(self.files()), count)
+        self.assertEqual(len(page_texts(self.path("a_partie2 (2).pdf"))), 3)
 
     def test_split_needs_two_parts(self):
         self.panel._split_at(0, before=True)
@@ -372,8 +390,12 @@ class SavingTest(ViewerCase):
         pdf_ops.add_text_box(self.panel.doc, 0, (50, 300), "TRAVAIL IMPORTANT")
         self.panel.rotate(90)
 
-    def save(self, answer="Oui"):
-        self.dialogs.answers["Enregistrer"] = answer
+    def save(self):
+        self.panel.save()
+        self.settle()
+
+    def save_as(self, path):
+        self.dialogs.save_path = path
         self.panel.save_as()
         self.settle()
 
@@ -414,7 +436,6 @@ class SavingTest(ViewerCase):
             targets = {title: page for _level, title, page in doc.get_toc()}
         self.assertEqual((targets["Chapitre 3"], targets["Chapitre 1"]), (1, 2))
 
-    @support.known_defect("D4")
     def test_moving_pages_keeps_attachments_and_fields(self):
         path = make_rich_pdf(self.path("a.pdf"))
         before = describe(path)
@@ -429,8 +450,7 @@ class SavingTest(ViewerCase):
             before = f.read()
         self.open(path)
         self.edit()
-        self.dialogs.save_path = self.path("copie")
-        self.save("Non")
+        self.save_as(self.path("copie"))
         self.assertSaved(self.path("copie.pdf"))
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
@@ -442,10 +462,75 @@ class SavingTest(ViewerCase):
     def test_cancelled(self):
         self.open(make_pdf(self.path("a.pdf")))
         self.edit()
-        self.save("Annuler")
-        self.dialogs.save_path = ""
-        self.save("Non")
-        self.assertTrue(self.panel._dirty)
+        self.save_as("")
+        self.assertTrue(self.panel.modified)
+        self.assertEqual(self.files(), ["a.pdf"])
+
+    def test_nothing_to_save(self):
+        path = make_pdf(self.path("a.pdf"))
+        before = os.stat(path).st_mtime_ns
+        self.open(path)
+        self.assertTrue(self.panel.save())
+        self.assertIn("Aucune modification", self.status())
+        self.assertEqual(os.stat(path).st_mtime_ns, before)
+
+    def test_shortcuts_work_wherever_the_focus_is(self):
+        path = make_pdf(self.path("a.pdf"))
+        window = self.open(path).library
+        for widget in (window.search_edit, self.panel.cont_area):
+            with self.subTest(type(widget).__name__):
+                self.edit()
+                widget.setFocus()
+                QTest.keyClick(widget, Qt.Key_S, Qt.ControlModifier)
+                self.assertFalse(self.panel.modified)
+        self.dialogs.save_path = self.path("copie.pdf")
+        QTest.keyClick(window.search_edit, Qt.Key_S,
+                       Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(self.panel.path, self.path("copie.pdf"))
+
+    def test_save_button_is_always_in_sight(self):
+        window = self.open(make_pdf(self.path("a.pdf"))).library
+        for width in (900, 1280, 1920):
+            with self.subTest(width):
+                window.resize(width, 800)
+                self.settle()
+                button = next(b for b in self.panel.findChildren(QToolButton)
+                              if b.defaultAction() is self.panel.act_save)
+                self.assertTrue(button.isVisible())
+
+    def test_view_is_not_rebuilt_by_saving(self):
+        self.open(make_pdf(self.path("a.pdf"), 20))
+        self.edit()
+        bar = self.panel.cont_area.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        position, first = bar.value(), self.label(0)
+        self.save()
+        self.assertEqual(bar.value(), position)
+        self.assertIs(self.label(0), first)
+
+    def test_signed_document(self):
+        path = make_signed(self.path("a.pdf"))
+        with open(path, "rb") as f:
+            before = f.read()
+        self.open(path)
+        self.edit()
+        self.dialogs.answers["Document signé"] = "Annuler"
+        self.save()
+        self.assertTrue(self.panel.modified)
+        self.dialogs.answers["Document signé"] = "Enregistrer une copie…"
+        self.save_as(self.path("copie.pdf"))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_signature_is_waived_once(self):
+        path = make_signed(self.path("a.pdf"))
+        self.open(path)
+        self.dialogs.answers["Document signé"] = "Enregistrer quand même"
+        for _ in range(2):
+            self.edit()
+            self.save()
+            self.assertFalse(self.panel.modified)
+        self.assertEqual(self.dialogs.titles("box"), ["Document signé"])
 
     def test_locked_file_keeps_the_work(self):
         path = make_pdf(self.path("a.pdf"))
@@ -472,7 +557,6 @@ class SavingTest(ViewerCase):
         self.save()
         self.assertFalse(self.panel._dirty)
 
-    @support.known_defect("D7")
     def test_split_keeps_protection(self):
         path = make_encrypted(self.path("a.pdf"), pages=2)
         self.dialogs.inputs = [PASSWORD]
@@ -481,75 +565,51 @@ class SavingTest(ViewerCase):
         self.assertTrue(describe(self.path("a_partie1.pdf"))["mot de passe"])
 
 
-def fake_ocr(in_path, out_path, zoom=2.5, progress=None, cancelled=None):
-    """Moteur factice : marque la première page au lieu de la reconnaître."""
-    with fitz.open(in_path) as doc:
-        for index in range(doc.page_count):
-            if cancelled and cancelled():
-                raise ocr.OcrCancelled()
-            progress(index + 1, doc.page_count, f"OCR page {index + 1}")
-        doc[0].insert_text((72, 500), "TEXTE RECONNU")
-        doc.save(out_path)
-    return "fra"
-
-
 class OcrTest(ViewerCase):
-    def run_ocr(self, engine=fake_ocr, answer="Oui"):
-        self.dialogs.answers["OCR"] = answer
-        with mock.patch.object(ocr, "ocr_document", engine):
-            self.panel.run_ocr()
-            self.wait_until(lambda: not self.panel._ocr_worker.isRunning())
-            self.settle()
-
-    def test_result_replaces_the_document(self):
+    def test_text_is_added_to_the_open_document(self):
         path = make_scan(self.path("a.pdf"))
         self.open(path)
-        self.run_ocr()
-        self.assertEqual(self.dialogs.last()[1], "OCR terminé")
-        self.assertIn("TEXTE RECONNU", page_texts(path)[0])
-        self.assertIn("TEXTE RECONNU", self.panel.doc[0].get_text())
-        self.assertEqual(self.files(), ["a.pdf"])
-
-    def test_result_in_another_file(self):
-        path = make_scan(self.path("a.pdf"))
-        self.open(path)
-        self.dialogs.save_path = self.path("b.pdf")
-        self.run_ocr(answer="Non")
-        self.assertIn("TEXTE RECONNU", page_texts(self.path("b.pdf"))[0])
-        self.assertEqual(page_texts(path), [""])
-
-    def test_current_edits_are_included(self):
-        self.open(make_scan(self.path("a.pdf")))
         pdf_ops.add_text_box(self.panel.doc, 0, (50, 300), "note")
-        self.run_ocr()
-        with fitz.open(self.path("a.pdf")) as doc:
-            self.assertEqual(added_texts(doc), ["note"])
+        self.panel.run_ocr()
+        self.assertIn("TEXTE RECONNU", self.panel.doc[0].get_text())
+        self.assertEqual(added_texts(self.panel.doc), ["note"])
+        self.assertIn("langue : fra", self.status())
+        # Rien n'est écrit tant que l'utilisateur n'enregistre pas.
+        self.assertEqual(page_texts(path), [""])
+        self.assertTrue(self.panel.modified)
+        self.panel.save()
+        self.assertIn("TEXTE RECONNU", page_texts(path)[0])
+        self.assertEqual(self.files(), ["a.pdf"])
 
     def test_failure_and_cancel_change_nothing(self):
-        path = make_scan(self.path("a.pdf"))
-        with open(path, "rb") as f:
-            before = f.read()
-        self.open(path)
-        for error, message in ((ValueError("moteur en panne"), "Erreur OCR"),
-                               (ocr.OcrCancelled(), None)):
-            with self.subTest(message):
-                self.dialogs.log.clear()
-                self.run_ocr(mock.Mock(side_effect=error))
-                if message:
-                    self.assertEqual(self.dialogs.last()[1], message)
-                else:
-                    self.assertIn("annulé", self.status())
-                with open(path, "rb") as f:
-                    self.assertEqual(f.read(), before)
-        self.assertEqual(self.files(), ["a.pdf"])
+        for name, shown in (("echec.pdf", "moteur en panne"),
+                            ("plante.pdf", "inattendue")):
+            with self.subTest(name), self.assertLogs("pdf_manager", "ERROR"):
+                self.open(make_scan(self.path(name)))
+                self.panel.run_ocr()
+                self.assertEqual(self.dialogs.last()[1], "Erreur OCR")
+                self.assertIn(shown, self.dialogs.last()[2])
+                self.assertFalse(self.panel.modified)
+        self.open(make_scan(self.path("bloque.pdf")))
+        self.during_task(lambda box: box.canceled.emit())
+        self.panel.run_ocr()
+        self.assertIn("annulé", self.status())
+        self.assertFalse(self.panel.modified)
 
-    @support.known_defect("D7")
     def test_protection_is_kept(self):
         path = make_encrypted(self.path("a.pdf"))
         self.dialogs.inputs = [PASSWORD]
         self.open(path)
-        self.run_ocr()
+        self.panel.run_ocr()
+        self.panel.save()
         self.assertTrue(describe(path)["mot de passe"])
+
+    def test_quitting_during_ocr(self):
+        window = self.open(make_scan(self.path("bloque.pdf"))).library
+        self.during_task(lambda _box: window.close())
+        self.panel.run_ocr()
+        self.assertTrue(self.panel.doc.is_closed)
+        self.assertEqual(self.files(), ["bloque.pdf"])
 
     def test_missing_engine(self):
         self.open(make_scan(self.path("a.pdf")))

@@ -44,10 +44,32 @@ def open_file(path: str, password: str = "") -> "fitz.Document":
         return open_bytes(f.read(), password)
 
 
+def snapshot(doc: "fitz.Document") -> bytes:
+    """Copie fidèle et rapide de l'état courant, sans rien changer à `doc`."""
+    return doc.tobytes(encryption=fitz.PDF_ENCRYPT_KEEP)
+
+
 def to_bytes(doc: "fitz.Document") -> bytes:
     """Le document entier, compressé, avec tout ce qu'il porte : signets,
     liens, champs, pièces jointes, étiquettes de page et protection.
 
     La compaction renumérote les objets de `doc` : après l'appel, il faut
     travailler sur un document rouvert depuis le résultat (`open_bytes`)."""
-    return doc.tobytes(**SAVE_OPTIONS)
+    try:
+        return doc.tobytes(**SAVE_OPTIONS)
+    except Exception:
+        # Un document endommagé peut s'ouvrir et refuser la compaction : mieux
+        # vaut l'enregistrer tel quel que perdre le travail.
+        return snapshot(doc)
+
+
+def is_signed(doc: "fitz.Document") -> bool:
+    """Le document porte-t-il une signature électronique ? La réécriture d'un
+    document signé rend sa signature invalide."""
+    flags = doc.get_sigflags()               # -1 : pas de formulaire
+    return flags > 0 and bool(flags & 2)     # « ajouts seulement »
+
+
+def is_restricted(doc: "fitz.Document") -> bool:
+    """Le document est-il chiffré, avec ou sans mot de passe à l'ouverture ?"""
+    return bool(doc.needs_pass or (doc.metadata or {}).get("encryption"))

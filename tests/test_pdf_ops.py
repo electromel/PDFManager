@@ -1,4 +1,4 @@
-"""Opérations sur les PDF : pages, fusion, recherche, annotations, cases."""
+"""Aperçus, recherche, annotations et cases à cocher."""
 
 import unittest
 
@@ -6,37 +6,16 @@ import fitz
 
 import support
 from support import (
-    PASSWORD, FileCase, add_field, added_texts, describe, make_encrypted,
-    make_pdf, make_rich_pdf, make_scan, page_texts,
+    FileCase, add_field, added_texts, make_encrypted, make_pdf, make_scan,
 )
 
 from pdf_manager import pdf_ops
 
 
-class PagesTest(FileCase):
+class OverviewTest(FileCase):
     def setUp(self):
         super().setUp()
         self.source = make_pdf(self.path("a.pdf"))
-
-    def test_rotate_then_save(self):
-        with fitz.open(self.source) as doc:
-            pdf_ops.rotate_doc_pages(doc, [0, 2], 90)
-            pdf_ops.rotate_doc_pages(doc, [2], 270)
-            pdf_ops.save_compressed(doc, self.path("out.pdf"))
-        with fitz.open(self.path("out.pdf")) as doc:
-            self.assertEqual([page.rotation for page in doc], [90, 0, 0])
-
-    def test_delete(self):
-        with fitz.open(self.source) as doc:
-            pdf_ops.delete_doc_pages(doc, [0, 2, 2, 99])
-            self.assertEqual([page.get_text()[:6] for page in doc], ["Page 2"])
-
-    def test_copy_paste(self):
-        with fitz.open(self.source) as doc:
-            data = pdf_ops.copy_pages_to_bytes(doc, [0, 2])
-            self.assertEqual(pdf_ops.paste_pages_from_bytes(doc, data, 1), 2)
-            self.assertEqual([page.get_text()[:6] for page in doc],
-                             ["Page 1", "Page 1", "Page 3", "Page 2", "Page 3"])
 
     def test_page_count_and_protection(self):
         locked = make_encrypted(self.path("enc.pdf"))
@@ -51,32 +30,6 @@ class PagesTest(FileCase):
         image = fitz.Pixmap(png)
         self.assertEqual(max(image.width, image.height), 100)
         self.assertIsNone(pdf_ops.render_first_page_png(self.path("absent.pdf")))
-
-
-class MergeTest(FileCase):
-    def test_order_and_destination_among_sources(self):
-        first = make_pdf(self.path("a.pdf"), 2, "A{n}")
-        second = make_pdf(self.path("b.pdf"), 1, "B{n}")
-        pdf_ops.merge_files([second, first], first)
-        self.assertEqual(page_texts(first), ["B1", "A1", "A2"])
-        self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
-
-    @support.known_defect("D4")
-    def test_merge_keeps_bookmarks_and_attachments(self):
-        first = make_rich_pdf(self.path("a.pdf"))
-        second = make_rich_pdf(self.path("b.pdf"))
-        pdf_ops.merge_files([first, second], self.path("out.pdf"))
-        merged = describe(self.path("out.pdf"))
-        self.assertGreaterEqual(merged["signets"], 6)
-        self.assertEqual(merged["pièces jointes"], 2)
-        self.assertEqual(merged["liens internes"], 2)
-
-    def test_unreadable_source_leaves_nothing(self):
-        make_pdf(self.path("a.pdf"))
-        with self.assertRaises(Exception):
-            pdf_ops.merge_files([self.path("a.pdf"), self.path("absent.pdf")],
-                                self.path("out.pdf"))
-        self.assertEqual(self.files(), ["a.pdf"])
 
 
 class SearchTest(FileCase):

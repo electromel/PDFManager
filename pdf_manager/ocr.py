@@ -1,7 +1,9 @@
 """
-ocr.py  (variante Tesseract)
-============================
-OCR via **Tesseract** (le moteur tesseract.exe est embarqué dans l'exécutable).
+ocr.py
+======
+Reconnaissance de texte par **Tesseract**, dont le moteur (tesseract.exe) est
+livré avec l'application. Les images de pages lui sont transmises par son entrée
+standard : aucune copie d'un document n'est écrite sur le disque.
 
 Robustesse :
 - Les modèles de langue sont gérés dans un dossier ACCESSIBLE EN ÉCRITURE
@@ -11,24 +13,26 @@ Robustesse :
   à partir des positions de mots renvoyées par Tesseract : aucune dépendance à
   pdf.ttf ni aux fichiers configs d'une installation complète.
 
-API : `is_available()` et `ocr_document()`.
+API : `is_available()` et `recognise()`.
 """
 
 from __future__ import annotations
 
 import os
-import sys
 import shutil
+import subprocess
+import sys
 import urllib.request
 from typing import Callable, List, Optional
 
 import fitz  # PyMuPDF
 
+from . import files
+
 DEFAULT_LANGS = ["eng", "fra"]
 
-
-class OcrCancelled(Exception):
-    """L'utilisateur a interrompu l'OCR : aucun fichier de sortie n'est écrit."""
+MISSING_ENGINE = ("Moteur Tesseract introuvable. Placez-le dans le dossier "
+                  "« tesseract » (voir README) ou installez Tesseract-OCR.")
 
 _TESSDATA_URLS = [
     "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/{lang}.traineddata",
@@ -73,12 +77,6 @@ def _find_tesseract() -> Optional[str]:
 
 
 def is_available() -> bool:
-    try:
-        import importlib.util
-        if importlib.util.find_spec("pytesseract") is None:
-            return False
-    except Exception:
-        return False
     return _find_tesseract() is not None
 
 
@@ -105,11 +103,7 @@ def _valid_model(path: str) -> bool:
 
 def _work_tessdata() -> str:
     """Dossier tessdata persistant et accessible en écriture."""
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    else:
-        base = os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "PDFManager", "tessdata")
+    d = os.path.join(files.data_folder(), "tessdata")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -142,7 +136,7 @@ def _download_lang(lang: str, dest_dir: str,
                    progress: Optional[Callable] = None) -> bool:
     target = os.path.join(dest_dir, f"{lang}.traineddata")
     if progress:
-        progress(0, 0, f"Téléchargement du modèle « {lang} »…")
+        progress(0.0, f"Téléchargement du modèle « {lang} »…")
     for url in _TESSDATA_URLS:
         try:
             req = urllib.request.Request(
@@ -163,7 +157,8 @@ def _download_lang(lang: str, dest_dir: str,
 
 
 def _prepare_langs(tess_cmd: Optional[str], langs: List[str],
-                   progress: Optional[Callable] = None) -> str:
+                   progress: Optional[Callable] = None,
+                   download: bool = True) -> str:
     """S'assure que chaque langue demandée est disponible dans le dossier de
     travail (copie depuis une install existante, sinon téléchargement).
     Renvoie le dossier tessdata de travail."""
@@ -206,7 +201,8 @@ def _prepare_langs(tess_cmd: Optional[str], langs: List[str],
                 os.remove(tgt)
             except OSError:
                 pass
-        _download_lang(lang, work, progress)
+        if download:
+            _download_lang(lang, work, progress)
     return work
 
 
@@ -227,15 +223,41 @@ def _detect_language(text: str) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------- #
+#  Moteur
+# --------------------------------------------------------------------------- #
+def _page_image(doc: "fitz.Document", index: int, zoom: float) -> bytes:
+    return doc[index].get_pixmap(matrix=fitz.Matrix(zoom, zoom),
+                                 alpha=False).tobytes("png")
+
+
+def _run_engine(engine: str, models: str, image: bytes, languages: str,
+                *options: str) -> str:
+    """Ce que Tesseract lit dans une image."""
+    done = subprocess.run(
+        [engine, "stdin", "stdout", "-l", languages, *options],
+        input=image, capture_output=True,
+        env={**os.environ, "TESSDATA_PREFIX": models},
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if done.returncode:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(f"Le moteur OCR a échoué : {detail[-300:]}")
+    return done.stdout.decode("utf-8", "replace")
+
+
+def _columns(tsv: str) -> dict:
+    """Tableau de Tesseract, par colonne : {"text": […], "left": […], …}."""
+    header, *rows = [line.rstrip("\r").split("\t") for line in tsv.split("\n") if line]
+    columns: dict = {name: [] for name in header}
+    for row in rows:
+        row += [""] * (len(header) - len(row))
+        for name, value in zip(header, row):
+            columns[name].append(value if name == "text" else float(value))
+    return columns
+
+
+# --------------------------------------------------------------------------- #
 #  Couche de texte (construite par nous -> indépendante de pdf.ttf)
 # --------------------------------------------------------------------------- #
-def _page_image(doc: "fitz.Document", index: int, zoom: float):
-    from PIL import Image
-    import io
-    pix = doc[index].get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-    return Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-
-
 def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
     """Écrit une couche de texte invisible, regroupée par LIGNE, à partir de la
     sortie image_to_data (recherche de phrases possible)."""
@@ -286,40 +308,28 @@ def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
             continue
 
 
-def ocr_document(
-    in_path: str,
-    out_path: str,
-    zoom: float = 2.5,
-    progress: Optional[Callable[[int, int, str], None]] = None,
-    cancelled: Optional[Callable[[], bool]] = None,
-) -> str:
-    """OCR d'un PDF complet -> PDF cherchable compressé. Renvoie la langue.
+def recognise(doc: "fitz.Document",
+              progress: Optional[Callable[[float, str], None]] = None,
+              zoom: float = 2.5, download: bool = True) -> str:
+    """Ajoute au document le texte reconnu sur chaque page. Renvoie la langue.
 
-    `cancelled()` est interrogée entre deux pages : si elle renvoie True,
-    l'OCR s'arrête en levant `OcrCancelled` et `out_path` n'est pas écrit."""
-    import pytesseract
-    from pytesseract import Output
-
-    tess = _find_tesseract()
-    if not tess:
-        raise RuntimeError(
-            "Moteur Tesseract introuvable. Placez-le dans le dossier 'tesseract/' "
-            "ou installez Tesseract-OCR."
-        )
-    pytesseract.pytesseract.tesseract_cmd = tess
+    `progress` reçoit la part de travail faite (0 à 1) et un message. Un modèle
+    de langue manquant est téléchargé, sauf si `download` est faux."""
+    engine = _find_tesseract()
+    if not engine:
+        raise RuntimeError(MISSING_ENGINE)
+    report = progress or (lambda _done, _message: None)
 
     # Langues par défaut prêtes (copiées ou téléchargées) dans un dossier writable.
-    if progress:
-        progress(0, 1, "Préparation des langues…")
-    work = _prepare_langs(tess, DEFAULT_LANGS, progress)
-    base = _available(work, DEFAULT_LANGS)
+    report(0.0, "Préparation des langues…")
+    models = _prepare_langs(engine, DEFAULT_LANGS, report, download)
+    base = _available(models, DEFAULT_LANGS)
     if not base:
         # repli : un dossier tessdata existant contient peut-être déjà eng/fra
-        for src in _source_tessdatas(tess):
-            avail = _available(src, DEFAULT_LANGS)
-            if avail:
-                work = src
-                base = avail
+        for source in _source_tessdatas(engine):
+            base = _available(source, DEFAULT_LANGS)
+            if base:
+                models = source
                 break
     if not base:
         raise RuntimeError(
@@ -328,63 +338,29 @@ def ocr_document(
             f"{_work_tessdata()}\n"
             "puis relancez l'OCR."
         )
-    # On s'appuie UNIQUEMENT sur TESSDATA_PREFIX (le sous-processus tesseract
-    # en hérite). Passer --tessdata-dir via config casse les chemins Windows
-    # (guillemets/backslashes mal découpés par pytesseract).
-    os.environ["TESSDATA_PREFIX"] = work
-    base_str = "+".join(base)            # ex. "eng+fra" ou "eng"
-    primary = base[0]                    # langue d'appui (eng si présent)
+    languages = "+".join(base)               # ex. "eng+fra" ou "eng"
+    total = doc.page_count
 
-    def check_cancel():
-        if cancelled is not None and cancelled():
-            raise OcrCancelled()
-
-    doc = fitz.open(in_path)
-    try:
-        total = doc.page_count
-
-        # 1) Détection de la langue.
-        if progress:
-            progress(0, total, "Détection de la langue…")
-        detected = None
-        for i in range(min(total, 3)):
-            check_cancel()
-            img = _page_image(doc, i, zoom)
-            try:
-                sample = pytesseract.image_to_string(img, lang=base_str)
-            except Exception:
-                sample = ""
-            detected = _detect_language(sample)
-            if detected:
-                break
-
-        if detected and detected not in DEFAULT_LANGS:
-            _prepare_langs(tess, [detected], progress)
-            if _available(work, [detected]):
-                lang_str = f"{detected}+{primary}"
-                detected_label = detected
-            else:
-                lang_str = base_str
-                detected_label = f"{base_str} (langue {detected} indisponible)"
+    # 1) Détection de la langue.
+    report(0.0, "Détection de la langue…")
+    detected = None
+    for index in range(min(total, 3)):
+        detected = _detect_language(_run_engine(
+            engine, models, _page_image(doc, index, zoom), languages))
+        if detected:
+            break
+    label = detected or f"{languages} (par défaut)"
+    if detected and detected not in DEFAULT_LANGS:
+        _prepare_langs(engine, [detected], report, download)
+        if _available(models, [detected]):
+            languages = f"{detected}+{base[0]}"
         else:
-            lang_str = base_str
-            detected_label = detected or f"{base_str} (par défaut)"
+            label = f"{languages} (langue {detected} indisponible)"
 
-        # 2) OCR page par page + couche de texte.
-        for i in range(total):
-            check_cancel()
-            if progress:
-                progress(i + 1, total, f"OCR page {i + 1}/{total}…")
-            page = doc[i]
-            img = _page_image(doc, i, zoom)
-            data = pytesseract.image_to_data(
-                img, lang=lang_str, output_type=Output.DICT
-            )
-            _insert_text_layer(page, data, zoom)
-
-        check_cancel()
-        from . import pdf_ops
-        pdf_ops.save_compressed(doc, out_path)
-    finally:
-        doc.close()
-    return detected_label
+    # 2) OCR page par page + couche de texte.
+    for index in range(total):
+        report(index / total, f"Reconnaissance de la page {index + 1} sur {total}…")
+        table = _run_engine(engine, models, _page_image(doc, index, zoom),
+                            languages, "-c", "tessedit_create_tsv=1")
+        _insert_text_layer(doc[index], _columns(table), zoom)
+    return label

@@ -6,7 +6,7 @@ from unittest import mock
 import fitz
 
 import support
-from support import QtCase, make_encrypted, make_pdf
+from support import PASSWORD, QtCase, make_encrypted, make_pdf
 
 from PySide6.QtCore import QMarginsF
 from PySide6.QtGui import QPageLayout, QPageSize
@@ -93,12 +93,15 @@ class PrintingTest(QtCase):
         self.assertIn("a.pdf", shown[0])
 
     def test_files_in_one_job(self):
-        paths = [make_pdf(self.path("a.pdf"), 2), make_encrypted(self.path("b.pdf")),
-                 self.path("absent.pdf")]
+        locked = make_encrypted(self.path("b.pdf"))
+        items = [{"path": make_pdf(self.path("a.pdf"), 2), "password": ""},
+                 {"path": locked, "password": PASSWORD},
+                 {"path": locked, "password": None},
+                 {"path": self.path("absent.pdf"), "password": ""}]
         with mock.patch.object(printing, "print_pages",
                                lambda _parent, pages, **_options: len(pages)):
-            printed, failed = printing.print_files(None, paths)
-        self.assertEqual((printed, failed), (2, ["b.pdf", "absent.pdf"]))
+            printed, failed = printing.print_files(None, items)
+        self.assertEqual((printed, failed), (3, ["b.pdf", "absent.pdf"]))
 
     def test_resolution_is_bounded(self):
         self.assertEqual(printing._dpi_for(fitz.Rect(0, 0, 595, 842), 400), 400)

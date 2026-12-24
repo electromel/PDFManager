@@ -26,16 +26,25 @@ bibliothèques requises sont embarqués).
   sélectionné, puis `2`, `3`… ; recliquer sur un document le désélectionne et
   renumérote automatiquement les suivants.
 - **Tout sélectionner / désélectionner** (bouton bascule).
-- **Fusion (merge)** des documents sélectionnés dans l'ordre de sélection.
-- **OCR sur la sélection** : applique l'OCR à tous les documents sélectionnés
-  (produit un PDF cherchable et compressé par document).
+- **Fusion (merge)** des documents sélectionnés dans l'ordre de sélection. Le
+  résultat reçoit un **signet par document**, et garde les signets, liens et
+  pièces jointes de chacun. À la fin, les documents d'origine peuvent être
+  gardés ou mis à la corbeille.
+- **OCR sur la sélection** : rend cherchables tous les documents sélectionnés,
+  en remplaçant les originaux ou en créant des copies `_ocr`.
 - **Optimisation de la sélection** (bouton « Optimiser », ou clic droit sur une
   vignette) : contrôle, réparation, nettoyage et compression en un seul passage
   (voir §1 « Optimisation »).
 - **Impression de la sélection** (bouton imprimante ou `Ctrl+P`) : tous les
   documents sélectionnés partent en **un seul travail d'impression**.
+- **Retirer** des documents : de la liste seulement, ou mise à la **corbeille**
+  de Windows. **Renommer** un document, même ouvert dans un onglet.
 - **Recherche plein texte** dans les documents sélectionnés (résultats par
   document et par page, double-clic pour ouvrir la page).
+
+Avant de traiter, d'imprimer ou de fermer un document modifié dans un onglet,
+l'application propose de l'enregistrer. Le mot de passe d'un document protégé
+est demandé au besoin, et la protection est conservée.
 
 ### Visionneuse (double-clic sur un document)
 
@@ -123,10 +132,14 @@ d'outils (mode continu) : ils s'excluent mutuellement et se quittent par
   clic droit sur une vignette : copier, couper, coller **avant** ou **après**
   la page). Le collage fonctionne dans le **même document** ou dans **un autre
   document ouvert** (onglets) ; sans sélection, les pages sont collées à la fin.
-- **Enregistrement** d'un nouveau document :
-  - nom proposé automatiquement à partir du premier document ;
-  - option de **suppression du document source** ;
-  - le document enregistré est **toujours compressé**.
+- **Enregistrement** : bouton en tête de barre ou **`Ctrl+S`** ; « Enregistrer
+  sous… » dans le menu du bouton ou **`Ctrl+Maj+S`**.
+  - Le document est enregistré **entier** (signets, liens, pièces jointes,
+    propriétés, mot de passe et restrictions) et **toujours compressé**.
+  - Si le fichier est verrouillé par un autre programme, un message le dit et
+    le travail reste à l'écran.
+  - Un document **signé électroniquement** perdrait la validité de sa signature :
+    l'application prévient et propose d'enregistrer une copie.
 
 ### Impression
 
@@ -180,8 +193,9 @@ passage. Chaque étape est réglable dans la boîte de dialogue :
    photos et les scans perdent en finesse.
 
 Deux garde-fous : si le résultat est **plus gros** que l'original, c'est
-l'original qui est conservé ; un document **protégé par mot de passe** est
-signalé et laissé intact. Le résultat remplace les fichiers d'origine ou crée
+l'original qui est conservé ; un document **signé électroniquement** n'est
+traité que si vous le confirmez. Le mot de passe d'un document protégé est
+demandé, et sa protection conservée. Le résultat remplace les fichiers d'origine ou crée
 des copies suffixées `_optimise`, au choix.
 
 #### Le rapport
@@ -211,7 +225,24 @@ sélectionné figure au rapport, y compris ceux qui n'ont pas été traités.
 L'OCR Tesseract **détecte la langue automatiquement**. Les langues **anglais
 (eng)** et **français (fra)** sont disponibles par défaut ; toute autre langue
 nécessaire est **chargée à la volée** selon le document. Le résultat est un PDF
-cherchable.
+cherchable. Dans la visionneuse, le texte est ajouté au document ouvert : rien
+n'est écrit tant que vous n'enregistrez pas.
+
+### Traitements longs
+
+L'OCR, l'optimisation et la fusion s'exécutent dans un **processus séparé** : la
+fenêtre reste fluide, **« Annuler » agit tout de suite**, et un document qui
+ferait planter le traitement n'arrête ni l'application ni les documents
+suivants. Un compte rendu nomme chaque document qui n'a pas abouti, avec la
+raison. Les pages à reconnaître sont transmises au moteur OCR sans fichier
+temporaire.
+
+### Journal
+
+Les erreurs et les plantages sont consignés dans
+`%LOCALAPPDATA%\PDFManager\journal.log` (deux fichiers de 500 Ko au plus). Ce
+journal contient des noms de fichiers, jamais le contenu des documents, et ne
+quitte pas l'ordinateur.
 
 ---
 
@@ -266,7 +297,7 @@ double-clic, **sans installation**.
 Double-cliquez sur **`lancer_sans_build.bat`** (nécessite `tesseract\` rempli ou
 Tesseract installé sur le PC).
 
-Tests automatisés, une quinzaine de secondes, sans fenêtre à l'écran :
+Tests automatisés, une douzaine de secondes, sans fenêtre à l'écran :
 
 ```
 .venv\Scripts\python tests\run.py                 toute la suite
@@ -314,17 +345,21 @@ PDFManager/
 ├─ tessdata\                Modèles de langue embarqués
 ├─ tests\                   Tests automatisés (run.py les lance)
 └─ pdf_manager\
-   ├─ main.py
+   ├─ main.py       Démarrage
    ├─ library.py    Bibliothèque + sélection + fusion + OCR + optimisation
    ├─ viewer.py     Visionneuse + outils d'annotation (reprise, sélection de
    │                texte, surligneur, texte, dessin, cases à cocher)
+   ├─ dialogs.py    Questions, erreurs, mot de passe
+   ├─ tasks.py      Traitements longs vus de la fenêtre : progression, annulation
+   ├─ jobs.py       Traitements longs, partie exécutée dans un autre processus
    ├─ document.py   Ouverture et enregistrement d'un document en mémoire
-   ├─ files.py      Écriture sûre des fichiers de l'utilisateur
-   ├─ pdf_ops.py    Opérations PDF (rendu, fusion, découpe, compression,
-   │                annotations, sélection de texte, cases à cocher)
+   ├─ files.py      Écriture sûre et noms des fichiers de l'utilisateur
+   ├─ pages.py      Tourner, déplacer, supprimer, copier, découper, fusionner
+   ├─ pdf_ops.py    Rendu, annotations, sélection de texte, cases à cocher
    ├─ optimize.py   Contrôle, réparation, nettoyage et compression
    ├─ printing.py   Impression (rendu des pages vers une imprimante Qt)
    ├─ ocr.py        OCR Tesseract (langues writable, couche texte maison)
+   ├─ log.py        Journal des erreurs et des plantages
    ├─ selftest.py   Autotest de l'exécutable
    └─ flowlayout.py Galerie
 ```

@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 import gc
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -122,6 +123,35 @@ def make_signed(path: str) -> str:
     return path
 
 
+def make_tagged(path: str, pages: int = 3) -> str:
+    """Document balisé pour l'accessibilité, comme ceux qu'exporte Word : la
+    page n et tout ce qui la décrit contiennent le mot « secret<n> »."""
+    doc = fitz.open()
+    for number in range(1, pages + 1):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"texte secret{number}")
+        page.add_freetext_annot((72, 100, 300, 120), f"note secret{number}")
+        add_field(page, f"champ{number}", (72, 200, 300, 220),
+                  value=f"valeur secret{number}")
+    root, elements = doc.get_new_xref(), []
+    for page in doc:
+        note = next(page.annots()).xref
+        elements.append(doc.get_new_xref())
+        doc.update_object(elements[-1], (
+            f"<</Type/StructElem/S/P/P {root} 0 R/Pg {page.xref} 0 R"
+            f"/K<</Type/OBJR/Obj {note} 0 R>>/ActualText(alt secret{page.number + 1})>>"))
+    doc.update_object(root, "<</Type/StructTreeRoot/K[%s]>>"
+                      % " ".join(f"{xref} 0 R" for xref in elements))
+    catalog = doc.pdf_catalog()
+    doc.xref_set_key(catalog, "StructTreeRoot", f"{root} 0 R")
+    doc.xref_set_key(catalog, "MarkInfo", "<</Marked true>>")
+    doc.xref_set_key(catalog, "Names/Dests", "<</Names[%s]>>" % " ".join(
+        f"(d{page.number + 1})[{page.xref} 0 R/Fit]" for page in doc))
+    doc.save(path)
+    doc.close()
+    return path
+
+
 def make_damaged(path: str, pages: int = 2) -> str:
     """Document dont la table des objets est fausse : lisible après réparation."""
     make_pdf(path, pages)
@@ -173,6 +203,21 @@ def describe(path: str, password: str = "") -> dict:
             "mot de passe": locked,
             "chiffrement": bool(doc.metadata.get("encryption")),
         }
+
+
+def raw_content(doc) -> str:
+    """Tout ce que contient le fichier, y compris ce qui ne s'affiche plus :
+    textes extraits, objets et flux décompressés."""
+    parts = []
+    for xref in range(1, doc.xref_length()):
+        parts.append(doc.xref_object(xref))
+        if doc.xref_is_stream(xref):
+            parts.append((doc.xref_stream(xref) or b"").decode("latin-1"))
+    text = "\n".join(parts)
+    # Le texte des pages y est écrit en hexadécimal : <73656372657431>.
+    decoded = re.findall(r"<([0-9a-fA-F]{4,})>", text)
+    return text + "\n".join(bytes.fromhex(h[:len(h) // 2 * 2]).decode("latin-1")
+                            for h in decoded)
 
 
 def page_texts(path: str) -> list:
@@ -326,18 +371,34 @@ class QtCase(FileCase):
 
     def setUp(self):
         super().setUp()
+        from PySide6.QtCore import QFile
+        from pdf_manager import ocr, tasks
         self.app = application()
         self.dialogs = Dialogs()
         self.errors = []
+        self.recycled = []               # fichiers « mis à la corbeille »
         self._windows = []
-        for patcher in self.dialogs.patches():
+        worker = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "fake_worker.py")
+        for patcher in self.dialogs.patches() + [
+            mock.patch.object(sys, "excepthook", self._record_error),
+            mock.patch.object(QFile, "moveToTrash", staticmethod(self._recycle)),
+            mock.patch.object(tasks, "command", lambda: (sys.executable, [worker])),
+            mock.patch.object(ocr, "is_available", lambda: True),
+        ]:
             patcher.start()
             self.addCleanup(patcher.stop)
-        hook = mock.patch.object(sys, "excepthook", self._record_error)
-        hook.start()
-        self.addCleanup(hook.stop)
         # Exécuté avant les autres nettoyages (ordre inverse d'ajout).
         self.addCleanup(self._close_windows)
+
+    def _recycle(self, path) -> bool:
+        """Corbeille simulée : le fichier disparaît, sauf s'il est verrouillé."""
+        try:
+            os.remove(path)
+        except OSError:
+            return False
+        self.recycled.append(os.path.basename(path))
+        return True
 
     def _record_error(self, kind, error, trace):
         self.errors.append("".join(traceback.format_exception(kind, error, trace)))
@@ -366,6 +427,24 @@ class QtCase(FileCase):
             if time.monotonic() > end:
                 self.fail(f"délai dépassé : {what or 'condition jamais remplie'}")
             self.settle(20)
+
+    def during_task(self, action, message: str = "bloqué"):
+        """Appelle `action(boîte)` dès que la progression du prochain traitement
+        affiche ce message. À préparer avant : le traitement rend la main une
+        fois terminé."""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QProgressDialog
+        timer = QTimer()
+
+        def look():
+            for box in self.app.topLevelWidgets():
+                if isinstance(box, QProgressDialog) and message in box.labelText():
+                    timer.stop()
+                    action(box)
+                    return
+        timer.timeout.connect(look)
+        timer.start(20)
+        self.addCleanup(timer.stop)
 
     def library(self, *paths):
         """Fenêtre principale, avec ces documents dans la bibliothèque."""

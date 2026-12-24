@@ -8,11 +8,11 @@ import fitz
 
 import support
 from support import (
-    FileCase, describe, make_damaged, make_encrypted, make_pdf, make_restricted,
-    make_rich_pdf, make_scan, make_signed, page_texts,
+    PASSWORD, FileCase, describe, make_damaged, make_encrypted, make_pdf,
+    make_restricted, make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
-from pdf_manager import optimize
+from pdf_manager import document, files, optimize
 
 ALL_CLEAN = {key: True for key, *_rest in optimize.CLEAN_OPTIONS}
 
@@ -42,10 +42,10 @@ class InspectTest(FileCase):
         limited = optimize.inspect_file(make_restricted(self.path("b.pdf")))
         self.assertTrue(limited["encrypted"] and not limited["locked"])
 
-    @support.known_defect("D8")
     def test_signature_is_reported(self):
         report = optimize.inspect_file(make_signed(self.path("a.pdf")))
-        self.assertTrue(any("sign" in issue for issue in report["issues"]))
+        self.assertTrue(report["signed"])
+        self.assertTrue(any("signature" in issue for issue in report["issues"]))
 
 
 class OptimizeTest(FileCase):
@@ -61,7 +61,7 @@ class OptimizeTest(FileCase):
         path = make_pdf(self.path("a.pdf"))
         with open(path, "rb") as f:
             before = f.read()
-        out = optimize.copy_path_for(path)
+        out = files.with_suffix(path, optimize.COPY_SUFFIX)
         result = optimize.optimize_file(path, out, compress="strong")
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
@@ -127,6 +127,14 @@ class OptimizeTest(FileCase):
         self.assertEqual((result["status"], result["stopped_at"]), ("failed", "check"))
         self.assertEqual(os.path.getsize(path), size)
 
+    def test_protected_document_with_its_password(self):
+        path = make_encrypted(self.path("a.pdf"))
+        result = optimize.optimize_file(path, password=PASSWORD, compress="max")
+        self.assertEqual(result["status"], "done", result["error"])
+        self.assertTrue(describe(path)["mot de passe"])
+        with document.open_file(path, PASSWORD) as doc:
+            self.assertIn("confidentiel", doc[0].get_text())
+
     def test_locked_file_is_reported_untouched(self):
         path = make_pdf(self.path("a.pdf"))
         with open(path, "rb"), mock.patch("time.sleep"):
@@ -167,6 +175,8 @@ class OptimizeTest(FileCase):
         result = optimize.cancelled_result(path)
         self.assertEqual(result["status"], "cancelled")
         self.assertIn("aucune", optimize.steps_headline(result))
+        result = optimize.failed_result(path, "arrêt")
+        self.assertEqual((result["status"], result["notes"][0]), ("failed", "arrêt"))
 
 
 class TextTest(unittest.TestCase):

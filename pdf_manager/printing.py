@@ -32,6 +32,8 @@ from PySide6.QtPrintSupport import (
     QPrinterInfo,
 )
 
+from . import document
+
 #: Résolution de rendu maximale. Une imprimante annonce souvent 600 ou
 #: 1200 ppp ; rendre une A4 à 1200 ppp demanderait 420 Mo pour une seule
 #: page, sans gain visible. 400 ppp reste net sur du texte comme sur une
@@ -236,34 +238,27 @@ def preview_pages(parent, pages: Sequence[Page], title: str = "") -> None:
     dialog.exec()
 
 
-def print_files(parent, paths: Sequence[str], title: str = ""
+def print_files(parent, items: Sequence[dict], title: str = ""
                 ) -> Tuple[int, List[str]]:
     """Imprime des fichiers en un seul travail.
 
-    Renvoie (pages imprimées, fichiers illisibles). Les documents sont
-    ouverts le temps de l'impression, puis refermés.
+    Chaque élément porte `path` et `password`. Renvoie (pages imprimées,
+    fichiers illisibles). Les documents sont ouverts le temps de l'impression,
+    puis refermés.
     """
     docs = []
     pages: List[Page] = []
     failed: List[str] = []
     try:
-        for path in paths:
+        for item in items:
             try:
-                doc = fitz.open(path)
+                docs.append(document.open_file(item["path"], item["password"] or ""))
             except Exception:
-                failed.append(os.path.basename(path))
+                failed.append(os.path.basename(item["path"]))
                 continue
-            if doc.needs_pass and not doc.authenticate(""):
-                failed.append(os.path.basename(path))
-                doc.close()
-                continue
-            docs.append(doc)
-            pages += pages_of(doc)
+            pages += pages_of(docs[-1])
         printed = print_pages(parent, pages, title=title)
     finally:
         for doc in docs:
-            try:
-                doc.close()
-            except Exception:
-                pass
+            doc.close()
     return printed, failed

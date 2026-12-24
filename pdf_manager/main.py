@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import os
 import sys
+import traceback
 from typing import List, Optional
+
+from . import log
 
 
 def _app_icon_path() -> str:
@@ -67,23 +70,18 @@ def _pdf_args(argv: List[str]) -> List[str]:
 
 def _install_excepthook() -> None:
     """Une exception dans un slot Qt n'a nulle part où s'afficher dans
-    l'exécutable (pas de console) : l'action échouait en silence. On la montre."""
-    import traceback
+    l'exécutable (pas de console) : l'action échouait en silence. Elle est
+    consignée dans le journal et montrée."""
+    from PySide6.QtWidgets import QMessageBox
 
-    def hook(exc_type, exc, tb):
-        detail = "".join(traceback.format_exception(exc_type, exc, tb))
-        try:
-            sys.stderr.write(detail)
-        except Exception:
-            pass
-        try:
-            from PySide6.QtWidgets import QMessageBox
-            box = QMessageBox(QMessageBox.Critical, "Erreur inattendue",
-                              f"Une erreur est survenue :\n{exc}")
-            box.setDetailedText(detail)
-            box.exec()
-        except Exception:
-            pass
+    def hook(kind, error, trace):
+        log.logger.critical("Erreur inattendue", exc_info=(kind, error, trace))
+        box = QMessageBox(QMessageBox.Critical, "Erreur inattendue",
+                          f"Une erreur est survenue :\n{error or kind.__name__}\n\n"
+                          f"Le détail est consigné dans :\n{log.path()}")
+        box.setDetailedText("".join(traceback.format_exception(kind, error, trace)))
+        box.addButton("Fermer", QMessageBox.AcceptRole)
+        box.exec()
 
     sys.excepthook = hook
 
@@ -106,6 +104,9 @@ def configure(app) -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--tache"]:              # traitement séparé, voir tasks.py
+        from .jobs import main as run_job
+        return run_job()
     if argv[:1] == ["--autotest"]:
         from .selftest import run
         return run(argv[1] if len(argv) > 1 else "")
@@ -113,6 +114,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from PySide6.QtWidgets import QApplication
     from .library import LibraryWindow
 
+    log.start()
     _install_excepthook()
     app = QApplication(sys.argv)
     configure(app)
@@ -121,7 +123,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     startup = _pdf_args(argv)
     if startup:
         win.open_files(startup)
-    return app.exec()
+    code = app.exec()
+    log.stop()
+    return code
 
 
 if __name__ == "__main__":

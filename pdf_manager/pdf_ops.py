@@ -1,21 +1,17 @@
 """
 pdf_ops.py
 ==========
-Toutes les opérations bas niveau sur les PDF, basées sur PyMuPDF (fitz).
+Rendu, annotations, texte, cases à cocher et recherche, avec PyMuPDF (fitz).
 
-Aucune dépendance à un programme externe : PyMuPDF est une bibliothèque Python
-autonome qui sait rendre, fusionner, découper et compresser les PDF.
+Les opérations sur les pages (déplacer, découper, fusionner…) sont dans
+`pages.py`, l'ouverture et l'enregistrement dans `document.py`.
 """
 
 from __future__ import annotations
 
-import gc
-import os
-from typing import List, Sequence, Optional
+from typing import List, Optional
 
 import fitz  # PyMuPDF
-
-from . import document
 
 
 # --------------------------------------------------------------------------- #
@@ -52,20 +48,6 @@ def render_first_page_png(path: str, max_size: int = 220) -> Optional[bytes]:
         return None
 
 
-def release_document(doc: "fitz.Document") -> None:
-    """Ferme un document ET libère son fichier.
-
-    Les annotations supprimées laissent des références circulaires qui
-    retiennent le fichier ouvert (donc verrouillé sous Windows) jusqu'au
-    prochain passage du ramasse-miettes : sans ce `gc.collect`, remplacer ou
-    supprimer le fichier juste après échoue de façon aléatoire."""
-    try:
-        doc.close()
-    except Exception:
-        pass
-    gc.collect()
-
-
 def page_count(path: str) -> int:
     try:
         with fitz.open(path) as doc:
@@ -83,83 +65,6 @@ def is_password_protected(path: str) -> bool:
             return bool(doc.needs_pass)
     except Exception:
         return False
-
-
-# --------------------------------------------------------------------------- #
-#  Compression
-# --------------------------------------------------------------------------- #
-def save_compressed(doc: "fitz.Document", out_path: str) -> None:
-    """Sauvegarde un document compressé au maximum, protection conservée."""
-    doc.save(out_path, **document.SAVE_OPTIONS)
-
-
-# --------------------------------------------------------------------------- #
-#  Fusion (merge)
-# --------------------------------------------------------------------------- #
-def merge_files(paths: Sequence[str], out_path: str) -> None:
-    """Fusionne plusieurs PDF dans l'ordre donné, puis compresse le résultat.
-
-    L'écriture passe par un fichier temporaire : si la destination est l'une
-    des sources, un échec en cours de route ne la laisse pas à moitié écrite.
-    """
-    merged = fitz.open()
-    tmp = out_path + ".merge_tmp"
-    try:
-        for p in paths:
-            with fitz.open(p) as src:
-                merged.insert_pdf(src)
-        save_compressed(merged, tmp)
-        os.replace(tmp, out_path)
-    finally:
-        merged.close()
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-# --------------------------------------------------------------------------- #
-#  Aide nommage
-# --------------------------------------------------------------------------- #
-def suggest_name_from(path: str, suffix: str = "") -> str:
-    """Propose un nom de fichier de sortie à partir du 1er document source."""
-    base = os.path.splitext(os.path.basename(path))[0]
-    if suffix:
-        return f"{base}{suffix}.pdf"
-    return f"{base}.pdf"
-
-
-# --------------------------------------------------------------------------- #
-#  Rotation / suppression / sauvegarde depuis un document en mémoire
-# --------------------------------------------------------------------------- #
-def rotate_doc_pages(doc: "fitz.Document", indices, angle: int) -> None:
-    """Pivote les pages indiquées (indices 0-based) de `angle` degrés (cumulatif).
-
-    angle : 90, 180 ou 270 (sens horaire). Modifie le document en mémoire.
-    """
-    for i in indices:
-        page = doc[i]
-        page.set_rotation((page.rotation + angle) % 360)
-
-
-def delete_doc_pages(doc: "fitz.Document", indices) -> None:
-    """Supprime les pages indiquées (indices 0-based) du document en mémoire."""
-    for i in sorted(set(indices), reverse=True):
-        if 0 <= i < doc.page_count:
-            doc.delete_page(i)
-
-
-def save_doc_pages(doc: "fitz.Document", page_indices, out_path: str) -> None:
-    """Construit un PDF à partir des pages de `doc` (ordre/sous-ensemble donné),
-    en conservant rotations et contenu, puis compresse."""
-    out = fitz.open()
-    try:
-        for idx in page_indices:
-            out.insert_pdf(doc, from_page=idx, to_page=idx)
-        save_compressed(out, out_path)
-    finally:
-        out.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -871,39 +776,6 @@ def add_check_mark(doc: "fitz.Document", page_index: int, rect,
     annot.set_border(width=max(1.0, width))
     _mark(annot, SUBJ_DRAW)
     annot.update()
-
-
-# --------------------------------------------------------------------------- #
-#  Copier / coller de pages (presse-papiers interne)
-# --------------------------------------------------------------------------- #
-def copy_pages_to_bytes(doc: "fitz.Document", indices) -> bytes:
-    """Sérialise les pages indiquées (dans l'ordre donné) en un PDF (octets).
-
-    Le résultat est autonome : il reste valable même si le document source
-    est modifié ou fermé ensuite.
-    """
-    out = fitz.open()
-    try:
-        for idx in indices:
-            out.insert_pdf(doc, from_page=idx, to_page=idx)
-        return out.tobytes(garbage=2, deflate=True)
-    finally:
-        out.close()
-
-
-def paste_pages_from_bytes(doc: "fitz.Document", data: bytes, at: int) -> int:
-    """Insère les pages du presse-papiers (octets PDF) à la position `at`
-    (0-based ; `at = page_count` pour coller à la fin).
-
-    Renvoie le nombre de pages insérées.
-    """
-    src = fitz.open("pdf", data)
-    try:
-        n = src.page_count
-        doc.insert_pdf(src, start_at=at)
-        return n
-    finally:
-        src.close()
 
 
 # --------------------------------------------------------------------------- #
