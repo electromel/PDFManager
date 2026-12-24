@@ -9,6 +9,7 @@ autonome qui sait rendre, fusionner, découper et compresser les PDF.
 
 from __future__ import annotations
 
+import gc
 import os
 from typing import List, Sequence, Optional
 
@@ -49,12 +50,37 @@ def render_first_page_png(path: str, max_size: int = 220) -> Optional[bytes]:
         return None
 
 
+def release_document(doc: "fitz.Document") -> None:
+    """Ferme un document ET libère son fichier.
+
+    Les annotations supprimées laissent des références circulaires qui
+    retiennent le fichier ouvert (donc verrouillé sous Windows) jusqu'au
+    prochain passage du ramasse-miettes : sans ce `gc.collect`, remplacer ou
+    supprimer le fichier juste après échoue de façon aléatoire."""
+    try:
+        doc.close()
+    except Exception:
+        pass
+    gc.collect()
+
+
 def page_count(path: str) -> int:
     try:
         with fitz.open(path) as doc:
+            if doc.needs_pass:
+                return 0
             return doc.page_count
     except Exception:
         return 0
+
+
+def is_password_protected(path: str) -> bool:
+    """Vrai si le PDF demande un mot de passe pour être lu."""
+    try:
+        with fitz.open(path) as doc:
+            return bool(doc.needs_pass)
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -78,77 +104,30 @@ def save_compressed(doc: "fitz.Document", out_path: str) -> None:
     )
 
 
-def compress_file(in_path: str, out_path: str) -> None:
-    """Compresse un PDF existant vers out_path."""
-    with fitz.open(in_path) as doc:
-        save_compressed(doc, out_path)
-
-
 # --------------------------------------------------------------------------- #
 #  Fusion (merge)
 # --------------------------------------------------------------------------- #
 def merge_files(paths: Sequence[str], out_path: str) -> None:
-    """Fusionne plusieurs PDF dans l'ordre donné, puis compresse le résultat."""
+    """Fusionne plusieurs PDF dans l'ordre donné, puis compresse le résultat.
+
+    L'écriture passe par un fichier temporaire : si la destination est l'une
+    des sources, un échec en cours de route ne la laisse pas à moitié écrite.
+    """
     merged = fitz.open()
+    tmp = out_path + ".merge_tmp"
     try:
         for p in paths:
             with fitz.open(p) as src:
                 merged.insert_pdf(src)
-        save_compressed(merged, out_path)
+        save_compressed(merged, tmp)
+        os.replace(tmp, out_path)
     finally:
         merged.close()
-
-
-# --------------------------------------------------------------------------- #
-#  Découpe (split)
-# --------------------------------------------------------------------------- #
-def split_after_page(in_path: str, page_index: int) -> tuple[str, str]:
-    """Découpe un PDF en deux APRÈS la page `page_index` (index 0-based).
-
-    Renvoie (chemin_part1, chemin_part2). Les deux parties sont compressées.
-    Exemple : split_after_page(doc, 2) -> part1 = pages 1-3, part2 = pages 4..N
-    """
-    base, ext = os.path.splitext(in_path)
-    out1 = f"{base}_partie1{ext}"
-    out2 = f"{base}_partie2{ext}"
-    with fitz.open(in_path) as doc:
-        n = doc.page_count
-        d1 = fitz.open()
-        d2 = fitz.open()
-        d1.insert_pdf(doc, from_page=0, to_page=page_index)
-        if page_index + 1 <= n - 1:
-            d2.insert_pdf(doc, from_page=page_index + 1, to_page=n - 1)
-        save_compressed(d1, out1)
-        if d2.page_count:
-            save_compressed(d2, out2)
-        d1.close()
-        d2.close()
-    return out1, out2
-
-
-def build_from_page_order(
-    source_path: str,
-    page_indices: Sequence[int],
-    out_path: str,
-) -> None:
-    """Construit un nouveau PDF à partir d'un sous-ensemble/réordonnancement
-    de pages d'un document source, puis compresse.
-
-    page_indices : liste d'indices 0-based dans l'ordre voulu.
-    """
-    with fitz.open(source_path) as src:
-        out = fitz.open()
-        try:
-            for idx in page_indices:
-                out.insert_pdf(src, from_page=idx, to_page=idx)
-            save_compressed(out, out_path)
-        finally:
-            out.close()
-
-
-def save_reordered_document(doc: "fitz.Document", out_path: str) -> None:
-    """Sauvegarde (compressée) un document fitz déjà manipulé en mémoire."""
-    save_compressed(doc, out_path)
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------- #

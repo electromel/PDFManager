@@ -253,6 +253,12 @@ double-clic, **sans installation**.
 Double-cliquez sur **`lancer_sans_build.bat`** (nécessite `tesseract\` rempli ou
 Tesseract installé sur le PC).
 
+Pour lancer les tests automatisés (sans interface) :
+
+```
+python -m unittest discover tests
+```
+
 ---
 
 ## 5. Associer les PDF à PDF Manager (« Ouvrir avec »)

@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 datas = [('tesseract', 'tesseract'), ('tessdata', 'tessdata')]
 binaries = []
 hiddenimports = []
 hiddenimports += collect_submodules('fitz')
+hiddenimports += ['pytesseract', 'langdetect']
+# Profils de langues de langdetect : sans eux la détection échoue dans l'exe
+# et l'OCR retombe silencieusement sur anglais + français.
+datas += collect_data_files('langdetect')
 tmp_ret = collect_all('PySide6')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

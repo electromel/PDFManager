@@ -60,15 +60,15 @@ from typing import List, Optional
 import fitz
 from PySide6.QtCore import Qt, QMimeData, QPointF, QRect, QSize, QThread, QTimer, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDrag, QKeySequence, QMouseEvent, QPainter,
-    QPainterPath, QPen, QPixmap, QPolygonF, QIcon,
+    QAction, QActionGroup, QColor, QDrag, QImage, QKeySequence, QMouseEvent,
+    QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QIcon,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QListWidget, QListWidgetItem, QListView,
     QToolBar, QFileDialog, QMessageBox, QStackedWidget, QScrollArea, QWidget,
     QVBoxLayout, QLabel, QMenu, QProgressDialog, QComboBox, QToolButton,
     QButtonGroup, QFrame, QHBoxLayout, QDialog, QDialogButtonBox, QFormLayout,
-    QPlainTextEdit, QCheckBox,
+    QPlainTextEdit, QCheckBox, QInputDialog, QLineEdit,
 )
 
 from . import pdf_ops, ocr, icons, printing
@@ -173,6 +173,23 @@ def select_combo(box: QComboBox, value, missing_label: str = "",
     box.setCurrentIndex(0)
 
 
+def page_pixmap(page: "fitz.Page", width: Optional[int] = None,
+                max_size: Optional[int] = None) -> QPixmap:
+    """Rend une page en QPixmap, à une largeur donnée ou pour tenir dans un
+    carré de `max_size` px. Passe par QImage : bien plus rapide que de
+    réencoder la page en PNG pour la relire aussitôt."""
+    rect = page.rect
+    if width is not None:
+        zoom = width / max(1.0, rect.width)
+    else:
+        zoom = (max_size or 220) / max(1.0, rect.width, rect.height)
+    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    image = QImage(pix.samples, pix.width, pix.height, pix.stride,
+                   QImage.Format_RGB888)
+    # QImage pointe sur la mémoire du pixmap MuPDF : la copie est indispensable.
+    return QPixmap.fromImage(image.copy())
+
+
 def color_swatch(rgb, size: int = 18) -> QIcon:
     """Pastille de couleur pour les menus (couleur au format PDF 0..1)."""
     pm = QPixmap(size, size)
@@ -194,6 +211,8 @@ class OcrWorker(QThread):
     done = Signal(str)
     failed = Signal(str)
 
+    cancelled = Signal()
+
     def __init__(self, in_path: str, out_path: str):
         super().__init__()
         self.in_path = in_path
@@ -204,8 +223,11 @@ class OcrWorker(QThread):
             lang = ocr.ocr_document(
                 self.in_path, self.out_path,
                 progress=lambda c, t, m: self.progress.emit(c, t, m),
+                cancelled=self.isInterruptionRequested,
             )
             self.done.emit(lang)
+        except ocr.OcrCancelled:
+            self.cancelled.emit()
         except Exception as e:
             self.failed.emit(str(e))
 
@@ -291,9 +313,10 @@ class _ContColumn(QWidget):
     réorganisation par glisser-déposer."""
     pagesDropped = Signal(list, int)        # (indices source, position de dépôt)
 
-    def __init__(self):
+    def __init__(self, owner: str = ""):
         super().__init__()
         self.setAcceptDrops(True)
+        self.owner = owner                 # identité de la visionneuse (voir _ContPage)
         self._gaps: List[_InsertGap] = []
 
     def set_gaps(self, gaps):
@@ -312,14 +335,20 @@ class _ContColumn(QWidget):
             g.set_drop_target(False)
             g.set_drag_hint(False)
 
+    def _is_ours(self, event) -> bool:
+        if not event.mimeData().hasFormat(_MIME_PAGES):
+            return False
+        raw = bytes(event.mimeData().data(_MIME_PAGES)).decode("ascii", "replace")
+        return raw.partition(":")[0] == self.owner
+
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat(_MIME_PAGES):
+        if self._is_ours(event):
             for g in self._gaps:
                 g.set_drag_hint(True)
             event.acceptProposedAction()
 
     def dragMoveEvent(self, event):
-        if not event.mimeData().hasFormat(_MIME_PAGES):
+        if not self._is_ours(event):
             return
         target = self._nearest_gap(event.position().y())
         for g in self._gaps:
@@ -330,7 +359,7 @@ class _ContColumn(QWidget):
         self._clear_drop_marks()
 
     def dropEvent(self, event):
-        if not event.mimeData().hasFormat(_MIME_PAGES):
+        if not self._is_ours(event):
             return
         target = self._nearest_gap(event.position().y())
         self._clear_drop_marks()
@@ -338,7 +367,10 @@ class _ContColumn(QWidget):
             return
         try:
             raw = bytes(event.mimeData().data(_MIME_PAGES)).decode("ascii")
-            indices = [int(x) for x in raw.split(",")]
+            token, _, data = raw.partition(":")
+            if token != self.owner:
+                return          # glisser venu d'un autre document : ses indices n'ont aucun sens ici
+            indices = [int(x) for x in data.split(",")]
         except ValueError:
             return
         event.acceptProposedAction()
@@ -356,9 +388,10 @@ class _ContPage(QLabel):
     doubleClicked = Signal(int, object)     # (page, position en coords label)
 
     def __init__(self, index: int, tool=lambda: None, drag_set=None,
-                 selector=None, picker=None):
+                 selector=None, picker=None, owner: str = ""):
         super().__init__()
         self._index = index
+        self._owner = owner
         self._sel = False
         self._tool = tool                  # callable -> outil actif (ou None)
         self._drag_set = drag_set or (lambda i: [i])   # callable -> indices à déplacer
@@ -608,8 +641,10 @@ class _ContPage(QLabel):
             return
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(_MIME_PAGES,
-                     ",".join(str(i) for i in indices).encode("ascii"))
+        # Signé par la visionneuse d'origine : un dépôt dans un autre onglet,
+        # où ces numéros désignent d'autres pages, est refusé.
+        payload = f"{self._owner}:" + ",".join(str(i) for i in indices)
+        mime.setData(_MIME_PAGES, payload.encode("ascii"))
         drag.setMimeData(mime)
         pm = self.pixmap()
         if pm is not None and not pm.isNull():
@@ -965,12 +1000,13 @@ class _ShapeDialog(QDialog):
 
 class ViewerWindow(QMainWindow):
     titleChanged = Signal()
+    pathChanged = Signal(str, str)      # (ancien chemin, nouveau chemin)
 
     def __init__(self, path: str, library=None):
         super().__init__()
         self.path = path
         self.library = library
-        self.doc = fitz.open(path)        # document de travail (édité en mémoire)
+        self.doc = self._open_document(path)   # document de travail (en mémoire)
         self._zoom = 1.0
         self._dirty = False
         self._insert_pos: Optional[int] = None   # point d'insertion du collage
@@ -1014,8 +1050,10 @@ class ViewerWindow(QMainWindow):
         self.cont_area = QScrollArea()
         self.cont_area.setWidgetResizable(True)
         self.cont_area.setFocusPolicy(Qt.ClickFocus)   # raccourcis Ctrl+C/X/V
-        self.cont_inner = _ContColumn()
+        self.cont_inner = _ContColumn(owner=str(id(self)))
         self.cont_inner.pagesDropped.connect(self._move_pages)
+        self.cont_area.verticalScrollBar().valueChanged.connect(
+            lambda _v: self._schedule_render())
         self.cont_layout = QVBoxLayout(self.cont_inner)
         self.cont_layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.cont_area.setWidget(self.cont_inner)
@@ -1025,6 +1063,27 @@ class ViewerWindow(QMainWindow):
         self._build_continuous()
         self.stack.setCurrentWidget(self.cont_area)
         self._update_status()
+
+    def _open_document(self, path: str) -> "fitz.Document":
+        """Ouvre le PDF, en demandant le mot de passe s'il est protégé.
+        Lève une exception si l'utilisateur renonce ou se trompe 3 fois."""
+        doc = fitz.open(path)
+        if doc.needs_pass:
+            granted = False
+            for _attempt in range(3):
+                pwd, ok = QInputDialog.getText(
+                    self, "Document protégé",
+                    f"« {os.path.basename(path)} » est protégé.\n"
+                    "Mot de passe :", QLineEdit.Password)
+                if not ok:
+                    break
+                if doc.authenticate(pwd):
+                    granted = True
+                    break
+            if not granted:
+                doc.close()
+                raise ValueError("Mot de passe manquant ou incorrect.")
+        return doc
 
     # ----------------------------------------------------------------- UI --
     @property
@@ -1401,20 +1460,42 @@ class ViewerWindow(QMainWindow):
 
     # -------------------------------------------------------- Vues --
     def _load_thumbnails(self):
+        """Liste des vignettes. Les pages sont créées d'un coup (cases vides) et
+        dessinées par petits lots : un document de plusieurs centaines de pages
+        n'immobilise plus la fenêtre à l'ouverture ni après chaque modification."""
         size = int(PAGE_THUMB * self._zoom)
         self.page_list.setIconSize(QSize(size, size))
         self.page_list.clear()
+        blank = QPixmap(size, size)
+        blank.fill(Qt.transparent)
+        blank_icon = QIcon(blank)
+        items = []
         for idx in range(self.doc.page_count):
-            png = pdf_ops.render_page_to_png(self.doc, idx, max_size=size)
-            pix = QPixmap()
-            pix.loadFromData(png)
-            item = QListWidgetItem(QIcon(pix), f"Page {idx + 1}")
+            item = QListWidgetItem(blank_icon, f"Page {idx + 1}")
             item.setData(Qt.UserRole, idx)
             item.setTextAlignment(Qt.AlignHCenter)
             self.page_list.addItem(item)
+            items.append(item)
+        self._thumb_gen = getattr(self, "_thumb_gen", 0) + 1
+        QTimer.singleShot(0, lambda g=self._thumb_gen: self._fill_thumbs(g, items, 0))
         if self._insert_pos is not None and self._insert_pos > self.doc.page_count:
             self._insert_pos = None
         self.page_list.set_insert_marker(self._insert_pos)
+
+    def _fill_thumbs(self, gen: int, items, start: int, batch: int = 6):
+        """Dessine `batch` vignettes puis rend la main à la boucle d'évènements."""
+        if gen != self._thumb_gen or self.doc.is_closed:
+            return                       # liste reconstruite entre-temps
+        size = int(PAGE_THUMB * self._zoom)
+        for item in items[start:start + batch]:
+            idx = item.data(Qt.UserRole)
+            try:
+                item.setIcon(QIcon(page_pixmap(self.doc[idx], max_size=size)))
+            except Exception:
+                pass
+        if start + batch < len(items):
+            QTimer.singleShot(
+                0, lambda: self._fill_thumbs(gen, items, start + batch))
 
     def _build_continuous(self):
         while self.cont_layout.count():
@@ -1431,15 +1512,14 @@ class ViewerWindow(QMainWindow):
         for idx in range(self.doc.page_count):
             self.cont_layout.addWidget(self._make_gap(idx, width))
             page = self.doc[idx]
-            z = width / max(1.0, page.rect.width)
-            pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
-            qpix = QPixmap()
-            qpix.loadFromData(pix.tobytes("png"))
             lbl = _ContPage(idx, tool=lambda: self._tool,
                             drag_set=self._drag_set,
                             selector=self._live_selection,
-                            picker=self._pick_at)
-            lbl.setPixmap(qpix)
+                            picker=self._pick_at, owner=str(id(self)))
+            # La page n'est dessinée que lorsqu'elle approche de l'écran ; en
+            # attendant, la case réserve sa place (14 px = marges et bordure).
+            height = int(width * page.rect.height / max(1.0, page.rect.width))
+            lbl.setMinimumSize(width + 14, height + 14)
             lbl.set_selected(idx in selected)
             lbl.clicked.connect(self._toggle_page_selection)
             lbl.toolUsed.connect(self._on_tool_used)
@@ -1453,6 +1533,47 @@ class ViewerWindow(QMainWindow):
             self.cont_layout.addWidget(
                 self._make_gap(self.doc.page_count, width))
         self.cont_inner.set_gaps(self._cont_gaps)
+        self._schedule_render()
+
+    def _schedule_render(self):
+        """Demande un (re)dessin des pages visibles, groupé pour ne pas le
+        refaire à chaque cran de molette."""
+        if getattr(self, "_render_pending", False):
+            return
+        self._render_pending = True
+        QTimer.singleShot(15, self._render_visible)
+
+    def _render_visible(self):
+        """Dessine les pages proches de la zone visible et libère les autres :
+        la mémoire reste bornée quelle que soit la taille du document."""
+        self._render_pending = False
+        if self.doc.is_closed or not getattr(self, "_cont_pages", None):
+            return
+        self.cont_layout.activate()
+        view_h = max(1, self.cont_area.viewport().height())
+        top = self.cont_area.verticalScrollBar().value()
+        low, high = top - view_h, top + 2 * view_h
+        width = int(CONT_BASE * self._zoom)
+        for idx, lbl in self._cont_pages:
+            near = lbl.y() + lbl.height() >= low and lbl.y() <= high
+            pix = lbl.pixmap()
+            rendered = pix is not None and not pix.isNull()
+            if near and not rendered:
+                try:
+                    lbl.setPixmap(page_pixmap(self.doc[idx], width=width))
+                except Exception:
+                    pass
+            elif not near and rendered:
+                lbl.setPixmap(QPixmap())
+        self._refresh_overlays()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._schedule_render()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._schedule_render()
 
     def _make_gap(self, position: int, width: int) -> _InsertGap:
         gap = _InsertGap(position, width)
@@ -2246,21 +2367,15 @@ class ViewerWindow(QMainWindow):
         """Re-rend une seule page (vue continue + vignette) après annotation."""
         for i, lbl in getattr(self, "_cont_pages", []):
             if i == idx:
-                page = self.doc[idx]
-                width = int(CONT_BASE * self._zoom)
-                z = width / max(1.0, page.rect.width)
-                pix = page.get_pixmap(matrix=fitz.Matrix(z, z), alpha=False)
-                qpix = QPixmap()
-                qpix.loadFromData(pix.tobytes("png"))
-                lbl.setPixmap(qpix)
+                pix = lbl.pixmap()
+                if pix is not None and not pix.isNull():   # sinon : rendu différé
+                    width = int(CONT_BASE * self._zoom)
+                    lbl.setPixmap(page_pixmap(self.doc[idx], width=width))
                 break
         item = self._item_for_index(idx)
         if item is not None:
             size = int(PAGE_THUMB * self._zoom)
-            png = pdf_ops.render_page_to_png(self.doc, idx, max_size=size)
-            pm = QPixmap()
-            pm.loadFromData(png)
-            item.setIcon(QIcon(pm))
+            item.setIcon(QIcon(page_pixmap(self.doc[idx], max_size=size)))
 
     # ------------------------------------------- Effacement d'annotations --
     def _clear_annots(self, indices, family: str, label: str, scope: str = ""):
@@ -2462,6 +2577,14 @@ class ViewerWindow(QMainWindow):
             return
         base, ext = os.path.splitext(self.path)
         out1, out2 = f"{base}_partie1{ext}", f"{base}_partie2{ext}"
+        existing = [os.path.basename(f) for f in (out1, out2) if os.path.exists(f)]
+        if existing and QMessageBox.question(
+            self, "Fichiers existants",
+            "Ces fichiers existent déjà et seront remplacés :\n\n"
+            + "\n".join(existing) + "\n\nContinuer ?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
         try:
             pdf_ops.save_doc_pages(self.doc, first, out1)
             pdf_ops.save_doc_pages(self.doc, second, out2)
@@ -2546,7 +2669,7 @@ class ViewerWindow(QMainWindow):
         resp = QMessageBox.question(
             self, "Enregistrer",
             "Remplacer le fichier original ?\n\n"
-            "Oui  : ecrase le fichier d'origine.\n"
+            "Oui  : écrase le fichier d'origine.\n"
             "Non  : choisir un autre nom de fichier.",
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
             QMessageBox.Yes,
@@ -2575,15 +2698,12 @@ class ViewerWindow(QMainWindow):
             pdf_ops.save_doc_pages(self.doc, order, tmp)
         except Exception as e:
             self._safe_remove(tmp)
-            QMessageBox.critical(self, "Erreur", f"Echec de l'enregistrement :\n{e}")
+            QMessageBox.critical(self, "Erreur", f"Échec de l'enregistrement :\n{e}")
             return
 
         # 2) On libere notre verrou si on ecrase le fichier en cours.
         if overwrite_current:
-            try:
-                self.doc.close()
-            except Exception:
-                pass
+            pdf_ops.release_document(self.doc)
 
         # 3) Remplacement robuste (re-essais en cas de verrou transitoire).
         ok, err = self._safe_replace(tmp, out_path)
@@ -2596,29 +2716,32 @@ class ViewerWindow(QMainWindow):
                 except Exception:
                     pass
             QMessageBox.critical(
-                self, "Fichier verrouille",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouille "
-                "par un autre programme (visionneuse/apercu PDF, OneDrive, antivirus).\n\n"
-                "Fermez ce programme puis reessayez.\n\nDetail : " + err
+                self, "Fichier verrouillé",
+                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
+                "par un autre programme (visionneuse/aperçu PDF, OneDrive, antivirus).\n\n"
+                "Fermez ce programme puis réessayez.\n\nDétail : " + err
             )
             return
 
-        # 4) Rechargement du document enregistre + vues.
+        # 4) Rechargement du document enregistré + vues.
+        previous = self.path
         self.path = out_path
         try:
             self.doc = fitz.open(self.path)
         except Exception as e:
-            QMessageBox.critical(self, "Erreur", f"Document enregistre mais non rouvert :\n{e}")
+            QMessageBox.critical(self, "Erreur", f"Document enregistré mais non rouvert :\n{e}")
             return
         self._reload_views()
         self._dirty = False
         self._refresh_title()
+        if os.path.abspath(previous) != os.path.abspath(out_path):
+            self.pathChanged.emit(previous, out_path)
 
         # 5) Mise a jour de la liste / vignette dans la bibliotheque.
         if self.library:
             self.library.notify_new_file(out_path)
 
-        self.statusBar().showMessage(f"Enregistre : {out_path}")
+        self.statusBar().showMessage(f"Enregistré : {out_path}")
 
     def _safe_replace(self, src, dst):
         """Remplace dst par src avec quelques re-essais (verrous transitoires)."""
@@ -2639,15 +2762,6 @@ class ViewerWindow(QMainWindow):
         except OSError:
             pass
 
-    def _delete_source(self):
-        try:
-            src = self.path
-            os.remove(src)
-            if self.library:
-                self.library.notify_removed_file(src)
-        except OSError:
-            pass
-
     # ------------------------------------------------------------- OCR --
     def run_ocr(self):
         if not ocr.is_available():
@@ -2662,7 +2776,7 @@ class ViewerWindow(QMainWindow):
         resp = QMessageBox.question(
             self, "OCR",
             "Remplacer le fichier original par sa version cherchable (OCR) ?\n\n"
-            "Oui  : ecrase le fichier d'origine.\n"
+            "Oui  : écrase le fichier d'origine.\n"
             "Non  : choisir un autre nom de fichier.",
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
         )
@@ -2682,10 +2796,12 @@ class ViewerWindow(QMainWindow):
                 out_path += ".pdf"
 
         # OCR sur l'état courant (édité) du document : source dans un temporaire.
-        self._ocr_src_tmp = os.path.join(tempfile.gettempdir(), "gpdf_ocr_src.pdf")
+        fd, self._ocr_src_tmp = tempfile.mkstemp(prefix="pdfm_ocr_", suffix=".pdf")
+        os.close(fd)
         try:
             pdf_ops.save_doc_pages(self.doc, self._current_order(), self._ocr_src_tmp)
         except Exception as e:
+            self._safe_remove(self._ocr_src_tmp)
             QMessageBox.critical(self, "Erreur", f"Préparation OCR échouée :\n{e}")
             return
         self._ocr_final = out_path
@@ -2699,6 +2815,7 @@ class ViewerWindow(QMainWindow):
         self._ocr_worker.progress.connect(self._on_ocr_progress)
         self._ocr_worker.done.connect(self._on_ocr_done)
         self._ocr_worker.failed.connect(self._on_ocr_failed)
+        self._ocr_worker.cancelled.connect(self._on_ocr_cancelled)
         self._progress.canceled.connect(self._ocr_worker.requestInterruption)
         self._ocr_worker.start()
 
@@ -2709,6 +2826,11 @@ class ViewerWindow(QMainWindow):
             self._progress.setMaximum(total)
             self._progress.setValue(current)
         self._progress.setLabelText(message)
+
+    def _on_ocr_cancelled(self):
+        self._safe_remove(getattr(self, "_ocr_src_tmp", ""))
+        self._safe_remove(getattr(self, "_ocr_out_tmp", ""))
+        self.statusBar().showMessage("OCR annulé — le document n'a pas été modifié.")
 
     def _on_ocr_done(self, lang):
         if self._progress:
@@ -2721,10 +2843,7 @@ class ViewerWindow(QMainWindow):
 
         overwrite_current = os.path.abspath(final) == os.path.abspath(self.path)
         if overwrite_current:
-            try:
-                self.doc.close()
-            except Exception:
-                pass
+            pdf_ops.release_document(self.doc)
         ok, err = self._safe_replace(out_tmp, final)
         if not ok:
             self._safe_remove(out_tmp)
@@ -2734,9 +2853,9 @@ class ViewerWindow(QMainWindow):
                 except Exception:
                     pass
             QMessageBox.critical(
-                self, "Fichier verrouille",
-                "Impossible de remplacer le fichier : il est ouvert ou verrouille "
-                "par un autre programme.\n\nDetail : " + err
+                self, "Fichier verrouillé",
+                "Impossible de remplacer le fichier : il est ouvert ou verrouillé "
+                "par un autre programme.\n\nDétail : " + err
             )
             return
 
@@ -2744,8 +2863,9 @@ class ViewerWindow(QMainWindow):
             self.path = final
             try:
                 self.doc = fitz.open(self.path)
-            except Exception:
-                pass
+            except Exception as e:
+                QMessageBox.critical(
+                    self, "Erreur", f"Document traité mais non rouvert :\n{e}")
             self._reload_views()
             self._dirty = False
             self._refresh_title()
@@ -2766,9 +2886,6 @@ class ViewerWindow(QMainWindow):
 
     # ----------------------------------------------------------- Cycle --
     def closeEvent(self, event):
-        try:
-            if self.doc:
-                self.doc.close()
-        except Exception:
-            pass
+        if self.doc:
+            pdf_ops.release_document(self.doc)
         super().closeEvent(event)
