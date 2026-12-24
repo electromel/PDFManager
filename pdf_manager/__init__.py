@@ -1,6 +1,6 @@
 """PDF Manager — application de bureau autonome."""
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 try:
     from ._build_info import BUILD_DATE

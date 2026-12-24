@@ -22,7 +22,7 @@ from ...core import files
 from .. import dialogs, icons, tasks
 from ..viewer import ViewerWindow
 from .batch import Batch
-from .dialogs import SearchResultsDialog
+from .dialogs import SearchResultsDialog, show_about
 from .gallery import Gallery
 from .tabs import ViewerTabs
 
@@ -67,6 +67,7 @@ class LibraryWindow(QMainWindow):
         QShortcut(QKeySequence.Close, self, self.tabs.close_current)
         QShortcut(QKeySequence.NextChild, self, lambda: self.tabs.step(1))
         QShortcut(QKeySequence.PreviousChild, self, lambda: self.tabs.step(-1))
+        QShortcut(QKeySequence.HelpContents, self, lambda: show_about(self))
         # Sur le volet où se trouve le focus : la liste, ou le document.
         QShortcut(QKeySequence.Print, self,
                   lambda: self._act(self.print, ViewerWindow.print))
@@ -141,6 +142,9 @@ class LibraryWindow(QMainWindow):
         self.search_edit.returnPressed.connect(self.search)
         bar.addWidget(self.search_edit)
         add("search", "Rechercher", "Rechercher", self.search)
+        bar.addSeparator()
+        add("info", "À propos", "Version, confidentialité et journal  (F1)",
+            lambda: show_about(self))
 
     def _show_selection(self):
         self.select_all_action.setText(

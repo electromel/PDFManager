@@ -1,16 +1,8 @@
 # ===== Éléments téléchargés / générés à l'exécution =====
-# Langues OCR Tesseract chargées automatiquement (garder seulement EN/FR si versionnées)
-tessdata/*.traineddata
-!tessdata/eng.traineddata
-!tessdata/fra.traineddata
+# Modèles de langue de l'OCR : build.bat les télécharge s'ils manquent
 *.traineddata
-
-# Tesseract / Poppler / binaires tiers récupérés au runtime
+# Moteur OCR, à copier soi-même (voir README, section 2)
 tesseract/
-poppler/
-bin/
-vendor/
-tools/
 
 # ===== Build de l'exécutable (PyInstaller / cx_Freeze) =====
 build/
@@ -51,3 +43,7 @@ desktop.ini
 
 # Genere par build.bat
 pdf_manager/_build_info.py
+
+# ===== Réglages personnels et copies de travail de Claude Code =====
+.claude/settings.local.json
+.claude/worktrees/

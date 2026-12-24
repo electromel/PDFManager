@@ -1,25 +1,28 @@
 """
 dialogs.py
 ==========
-Résultats d'une recherche, réglages et compte rendu d'une optimisation.
+Résultats d'une recherche, réglages et compte rendu d'une optimisation, à propos.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import platform
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+import pymupdf
+from PySide6.QtCore import Qt, QUrl, Signal, qVersion
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QMessageBox, QPushButton, QRadioButton, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ...core import optimize
-from .. import theme
+from ... import BUILD_DATE, __version__
+from ...core import log, optimize
+from .. import dialogs, theme
 
 
 def _note(text: str, style: str) -> QLabel:
@@ -273,3 +276,22 @@ class OptimizeReportDialog(QDialog):
         line = QTreeWidgetItem(parent, [text])
         line.setToolTip(0, text.strip())
         return line
+
+
+def show_about(parent: QWidget) -> None:
+    """Version, confidentialité, composants et leurs licences, accès au journal."""
+    built = f"\nCompilé le {BUILD_DATE}" if BUILD_DATE else ""
+    choice = dialogs.choose(
+        parent, "À propos",
+        f"PDF Manager {__version__}{built}\n\n"
+        "Vos documents restent sur cet ordinateur. L'application ne se connecte à "
+        "Internet que pour télécharger un modèle de langue, quand l'OCR rencontre une "
+        "langue nouvelle.\n\n"
+        f"Elle s'appuie sur Qt et PySide6 {qVersion()} (LGPL 3), MuPDF et PyMuPDF "
+        f"{pymupdf.VersionBind} (AGPL 3 ou licence commerciale Artifex), Tesseract et "
+        "langdetect (Apache 2.0) et Python "
+        f"{platform.python_version()} (PSF).",
+        "Fermer", "Ouvrir le journal", icon=QMessageBox.Information, cancel="")
+    if choice == "Ouvrir le journal" \
+            and not QDesktopServices.openUrl(QUrl.fromLocalFile(log.path())):
+        dialogs.warn(parent, "Journal", f"Le journal n'a pas pu être ouvert :\n{log.path()}")

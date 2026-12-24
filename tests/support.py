@@ -33,18 +33,6 @@ import pymupdf  # noqa: E402
 PASSWORD = "secret"
 
 
-def known_defect(code: str):
-    """Défaut relevé par l'audit et pas encore corrigé.
-
-    Le test décrit le comportement voulu ; il échoue, comme prévu, jusqu'à la
-    correction. Il suffit alors de retirer ce marqueur.
-    """
-    def mark(test):
-        test.defect = code
-        return unittest.expectedFailure(test)
-    return mark
-
-
 # --------------------------------------------------------------------------- #
 #  Fabrique de PDF
 # --------------------------------------------------------------------------- #

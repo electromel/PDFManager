@@ -16,7 +16,6 @@ import faulthandler
 import glob
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -41,12 +40,8 @@ def run_class(name: str, report_path: str, coverage: bool) -> int:
     result = unittest.TextTestRunner(verbosity=1, stream=sys.stderr).run(suite)
     report = {
         "run": result.testsRun,
-        "failures": len(result.failures) + len(result.errors)
-                    + len(result.unexpectedSuccesses),
+        "failures": len(result.failures) + len(result.errors),
         "skipped": len(result.skipped),
-        "expected": len(result.expectedFailures),
-        "defects": [_defect(test, trace) for test, trace in result.expectedFailures],
-        "unexpected": [str(test) for test in result.unexpectedSuccesses],
         "lines": {path: sorted(numbers) for path, numbers in lines.items()},
     }
     with open(report_path, "w", encoding="utf-8") as f:
@@ -55,14 +50,6 @@ def run_class(name: str, report_path: str, coverage: bool) -> int:
     # Sortie immédiate : le verdict est écrit, inutile de dépendre de l'ordre
     # dans lequel Qt et Python se démontent.
     os._exit(1 if report["failures"] else 0)
-
-
-def _defect(test, trace: str) -> str:
-    """« D4  test_merge…  : raison », pour suivre les défauts connus."""
-    function = getattr(test, test._testMethodName, None)
-    reason = [line for line in trace.splitlines() if re.match(r"[\w.]+(Error|Exception)\b", line)]
-    reason = reason[-1] if reason else trace.strip().splitlines()[-1]
-    return f"{getattr(function, 'defect', '?'):4} {test._testMethodName} : {reason}"
 
 
 def _watch_lines() -> dict:
@@ -116,8 +103,7 @@ def launch(name: str, folder: str, coverage: bool) -> dict:
     except subprocess.TimeoutExpired as error:
         output = (error.stderr or b"").decode("utf-8", "replace")
         code = "délai dépassé"
-    report = {"run": 0, "failures": 1, "skipped": 0, "expected": 0,
-              "defects": [], "unexpected": [], "lines": {}}
+    report = {"run": 0, "failures": 1, "skipped": 0, "lines": {}}
     if os.path.isfile(report_path):
         with open(report_path, encoding="utf-8") as f:
             report = json.load(f)
@@ -182,17 +168,12 @@ def main(argv) -> int:
     for report in reports:
         if report["failures"]:
             print(f"\n===== {report['name']} =====\n{report['output'].strip()}")
-            for test in report["unexpected"]:
-                print(f"Réussite inattendue, retirer known_defect : {test}")
 
     def total(key):
         return sum(report[key] for report in reports)
-    passed = total("run") - total("failures") - total("skipped") - total("expected")
+    passed = total("run") - total("failures") - total("skipped")
     print(f"\n{total('run')} tests : {passed} réussis, {total('failures')} échoués, "
-          f"{total('expected')} défauts connus, {total('skipped')} ignorés "
-          f"({time.monotonic() - start:.0f} s)")
-    for line in sorted(line for report in reports for line in report["defects"]):
-        print("  défaut connu " + line[:150])
+          f"{total('skipped')} ignorés ({time.monotonic() - start:.0f} s)")
     if coverage:
         show_coverage(reports)
     return 1 if total("failures") else 0

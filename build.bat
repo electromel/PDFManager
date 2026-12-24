@@ -15,8 +15,10 @@ setlocal
 cd /d "%~dp0"
 set "AUTO=%~1"
 
-REM Sortie toujours dans le dossier du depot principal (meme depuis un worktree)
-set "OUTDIR=C:\Users\reyna\OneDrive\Documents\Claude\PDFManager\dist"
+REM Sortie dans le dossier du depot principal, meme depuis un worktree.
+REM Les guillemets comptent : sans eux, "for" remplace le signe egal par un blanc.
+set "OUTDIR=%~dp0dist"
+for /f "delims=" %%D in ('git rev-parse "--path-format=absolute" --git-common-dir 2^>nul') do if exist "%%~dpDbuild.bat" set "OUTDIR=%%~dpDdist"
 REM PyInstaller genere d'abord dans un dossier LOCAL (hors OneDrive) : ecrire
 REM directement dans dist\ (synchronise) peut produire un exe incomplet
 REM (base_library.zip manquant -> "Failed to start embedded python

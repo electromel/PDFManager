@@ -9,13 +9,15 @@ directement par double-clic, ne nécessite aucune installation et ne dépend
 d'aucune application ou logiciel tiers pour fonctionner (Tesseract et toutes les
 bibliothèques requises sont embarqués).
 
+Ce que chaque version a changé : [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
 ## 1. Fonctionnalités
 
 ### Bibliothèque (écran principal)
 
-- **Ajout de PDF** par glisser-déposer ou via le bouton « Ajouter des PDF ».
+- **Ajout de PDF** par glisser-déposer, avec le bouton « Ajouter » ou `Ctrl+O`.
 - **Ouverture depuis l'explorateur Windows** : clic droit sur un PDF →
   **« Ouvrir avec »** → `PDFManager.exe` (voir §5). Le document est ajouté à la
   bibliothèque et affiché aussitôt dans la visionneuse. Fonctionne aussi en
@@ -51,11 +53,10 @@ est demandé au besoin, et la protection est conservée.
 
 ### Visionneuse (double-clic sur un document)
 
-- **Affichage 1 page** en grand, avec **zoom**.
-- **Affichage multi-pages** : **en continu** (par défaut) ou en **vignettes**,
-  les deux avec zoom : boutons ➖ ➕, ou **`Ctrl`+molette**, qui agrandit autour de
-  la souris. Le passage lu reste à l'écran. **« Ajuster »** donne aux pages la
-  largeur de la fenêtre.
+- **Pages en continu** (par défaut) ou en **vignettes**.
+- **Zoom** : boutons ➖ ➕, ou **`Ctrl`+molette**, qui agrandit autour de la souris.
+  Le passage lu reste à l'écran. **« Ajuster »** donne aux pages la largeur de la
+  fenêtre.
 - **OCR** du document ouvert (bouton dédié).
 - **Découpe (split)** : clic droit sur une page → découper **avant** ou
   **après** cette page.
@@ -136,7 +137,8 @@ d'outils (mode continu) : ils s'excluent mutuellement et se quittent par
 - **Copier / couper / coller de pages** : `Ctrl+C` / `Ctrl+X` / `Ctrl+V` (ou
   clic droit sur une vignette : copier, couper, coller **avant** ou **après**
   la page). Le collage fonctionne dans le **même document** ou dans **un autre
-  document ouvert** (onglets) ; sans sélection, les pages sont collées à la fin.
+  document ouvert** (onglets). Les pages arrivent au **point d'insertion**, choisi
+  d'un clic entre deux pages ; à défaut, après la sélection ; sinon à la fin.
 - **Enregistrement** : bouton en tête de barre ou **`Ctrl+S`** ; « Enregistrer
   sous… » dans le menu du bouton ou **`Ctrl+Maj+S`**.
   - Le document est enregistré **entier** (signets, liens, pièces jointes,
@@ -162,7 +164,7 @@ documents, ou le document ouvert.
 | `Ctrl`+molette, `Ctrl+plus`, `Ctrl+moins`, `Ctrl+0` | | Zoomer, ajuster à la largeur |
 | `Échap` | | Lever la sélection, puis quitter l'outil |
 
-Partout : `Ctrl+O` ajoute des PDF, `Ctrl+F` va à la recherche, `Ctrl+S` et
+Partout : `F1` ouvre « À propos », `Ctrl+O` ajoute des PDF, `Ctrl+F` va à la recherche, `Ctrl+S` et
 `Ctrl+Maj+S` enregistrent le document affiché, `Ctrl+W` ferme son onglet et
 `Ctrl+Tab` passe au suivant, `Ctrl+Maj+Tab` au précédent.
 
@@ -274,12 +276,21 @@ suivants. Un compte rendu nomme chaque document qui n'a pas abouti, avec la
 raison. Les pages à reconnaître sont transmises au moteur OCR sans fichier
 temporaire.
 
-### Journal
+### Confidentialité et journal
 
-Les erreurs et les plantages sont consignés dans
-`%LOCALAPPDATA%\PDFManager\journal.log` (deux fichiers de 500 Ko au plus). Ce
-journal contient des noms de fichiers, jamais le contenu des documents, et ne
-quitte pas l'ordinateur.
+Tout se passe **sur l'ordinateur** : aucun document, aucun nom de fichier, aucune
+statistique n'est envoyé. L'application ne se connecte à Internet que pour
+télécharger un modèle de langue, quand l'OCR rencontre une langue nouvelle.
+
+Elle n'écrit que dans vos dossiers, à votre demande, et dans
+`%LOCALAPPDATA%\PDFManager` :
+
+- `journal.log` : erreurs et plantages, avec des noms de fichiers mais jamais le
+  contenu des documents (deux fichiers de 500 Ko au plus). Le bouton
+  **« À propos »** (`F1`) l'ouvre ;
+- `tessdata` : modèles de langue téléchargés.
+
+Supprimer ce dossier ne fait rien perdre.
 
 ---
 
@@ -320,9 +331,10 @@ nécessaire pour l'utilisateur final).
 Le script enchaîne cinq étapes et s'arrête à la première qui échoue, sans
 toucher à la version déjà présente dans `dist\` :
 
-1. **environnement** `.venv`, recréé seulement si `requirements.txt` a changé
-   (toutes les versions y sont figées, dépendances indirectes comprises), et
-   modèles de langue, contrôlés par leur empreinte ;
+1. **environnement** `.venv`, recréé seulement si `requirements.txt` a changé.
+   Toutes les versions y sont figées, dépendances indirectes comprises ; chaque
+   fichier téléchargé, bibliothèque ou modèle de langue, est contrôlé par son
+   empreinte ;
 2. **tests** de l'application ;
 3. **génération** par PyInstaller, selon la recette `PDFManager.spec` ;
 4. **autotest de l'exécutable** produit (`PDFManager.exe --autotest`) :
@@ -349,9 +361,7 @@ Tests automatisés, une douzaine de secondes, sans fenêtre à l'écran :
 ```
 
 Les tests travaillent dans des dossiers temporaires et sur des PDF qu'ils
-fabriquent. Un défaut relevé mais pas encore corrigé y figure sous la forme
-`@known_defect("D4")` : le test décrit le comportement voulu, et la suite
-signale le jour où il est atteint.
+fabriquent : ils ne touchent ni à vos documents ni aux réglages de l'application.
 
 ---
 
@@ -384,6 +394,7 @@ PDFManager/
 ├─ requirements.txt         Versions figées
 ├─ telecharger_langues.bat  Ajoute des langues à celles livrées
 ├─ README.md
+├─ CHANGELOG.md             Ce que chaque version a changé
 ├─ assets\                  Icônes, et police invisible de l'OCR
 ├─ tesseract\               <-- y copier Tesseract-OCR (étape 2)
 ├─ tessdata\                Modèles de langue livrés avec l'application
@@ -438,8 +449,13 @@ PDFManager/
 
 ## 7. Composants embarqués
 
-La police `assets\glyphless.ttf`, sans dessin, vient de Tesseract (licence
-Apache 2.0, texte joint à l'application dans le dossier `tesseract`).
+| Composant | Rôle | Licence |
+|---|---|---|
+| Qt et PySide6 | Fenêtres, impression | LGPL 3 |
+| MuPDF et PyMuPDF | Lecture, rendu et modification des PDF | AGPL 3, ou licence commerciale Artifex |
+| Tesseract, ses modèles de langue et sa police invisible (`assets\glyphless.ttf`) | Reconnaissance de texte | Apache 2.0 |
+| langdetect, six | Détection de la langue | Apache 2.0, MIT |
+| Python | Exécution | PSF |
 
 ---
 

@@ -12,11 +12,12 @@ from support import (
 )
 
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QCloseEvent, QDropEvent
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QToolButton, QTreeWidget
 
-from pdf_manager.core import annotations, document
+from pdf_manager import __version__
+from pdf_manager.core import annotations, document, files, log
 from pdf_manager.ui import printing
 from pdf_manager.ui.library import LibraryWindow
 from pdf_manager.ui.library.dialogs import SearchResultsDialog
@@ -271,6 +272,22 @@ class KeyboardTest(LibraryCase):
         self.assertIs(self.app.focusWidget(), self.window.gallery)
         self.press(Qt.Key_F, Qt.ControlModifier)
         self.assertIs(self.app.focusWidget(), self.window.search_edit)
+
+    def test_about(self):
+        """F1 : version, licences et accès au journal."""
+        self.dialogs.answers["À propos"] = "Fermer"
+        self.press(Qt.Key_F1)
+        text = self.dialogs.last()[2]
+        for part in (__version__, pymupdf.VersionBind, "AGPL", "restent sur cet ordinateur"):
+            self.assertIn(part, text)
+        self.dialogs.answers["À propos"] = "Ouvrir le journal"
+        opened = []
+        for works in (True, False):
+            with mock.patch.object(QDesktopServices, "openUrl", staticmethod(
+                    lambda url: opened.append(url.toLocalFile()) or works)):
+                self.press(Qt.Key_F1)
+        self.assertEqual([files.canonical(path) for path in opened], [log.path()] * 2)
+        self.assertEqual(self.dialogs.titles("warning"), ["Journal"])
 
     def test_screen_readers(self):
         """Chaque bouton et chaque document portent un nom."""
