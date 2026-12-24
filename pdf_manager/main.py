@@ -14,7 +14,7 @@ import sys
 import traceback
 from typing import List, Optional
 
-from .core import files, log
+from .core import files, instance, log
 
 
 def _install_excepthook() -> None:
@@ -58,18 +58,28 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import selftest
         return selftest.run(*argv[1:2])
 
+    # « Ouvrir avec » de l'explorateur Windows, ou des PDF déposés sur l'icône.
+    paths = [arg for arg in argv if not arg.startswith("-")]
+    if paths and not instance.claim() and instance.hand_over(paths):
+        return 0
+    first = instance.claim()
+
     from PySide6.QtWidgets import QApplication
 
-    from .ui.library import LibraryWindow
+    from .ui.library import Inbox, LibraryWindow
     log.start()
     _install_excepthook()
     app = QApplication(sys.argv)
     configure(app)
     window = LibraryWindow()
+    if first:
+        window.restore_place()
     window.show()
-    # « Ouvrir avec » de l'explorateur Windows, ou des PDF déposés sur l'icône.
-    window.open_files([arg for arg in argv if not arg.startswith("-")])
+    window.open_files(paths)
+    if first:
+        Inbox(window)
     code = app.exec()
+    instance.release()
     log.stop()
     return code
 

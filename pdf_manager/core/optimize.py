@@ -56,6 +56,8 @@ CLEAN_OPTIONS: List[tuple] = [
 
 #: Suffixe des copies, quand l'original n'est pas remplacé.
 COPY_SUFFIX = "_optimise"
+_NOISE = 16                      # octets : l'identifiant d'un PDF, tiré au hasard à
+                                 # chaque écriture, n'a pas toujours la même longueur
 
 #: Rééchantillonnage des images, pour les niveaux qui y touchent.
 _IMAGES = {
@@ -99,25 +101,28 @@ _REMOVED = [
 
 
 def _clean(doc: "pymupdf.Document", wanted: List[str], report: dict) -> List[str]:
-    """Retire les données visées et dit lesquelles, d'après ce que le contrôle a
-    trouvé : rien n'est annoncé pour une option qui n'avait rien à retirer."""
-    done = []
-    if "annotations" in wanted:
-        count = _drop_annotations(doc)
-        if count:
-            done.append(_count(count, "annotation", "annotations") + " supprimée(s)")
-    if wanted == ["annotations"]:
-        return done
+    """Retire les données visées et dit lesquelles."""
+    annotations = _drop_annotations(doc) if "annotations" in wanted else 0
     scripts = inspection.javascript_keys(doc) if "javascript" in wanted else []
-    doc.scrub(
-        attached_files="embedded_files" in wanted, redactions=False,
-        reset_responses=False, xml_metadata="metadata" in wanted,
-        **{name: name in wanted for name in (
-            "metadata", "javascript", "thumbnails", "clean_pages", "embedded_files",
-            "hidden_text", "remove_links", "reset_fields")})
-    for key in scripts:                      # `scrub` vide le code, sans l'entrée
-        _forget(doc, key)
+    if wanted != ["annotations"]:
+        doc.scrub(
+            attached_files="embedded_files" in wanted, redactions=False,
+            reset_responses=False, xml_metadata="metadata" in wanted,
+            **{name: name in wanted for name in (
+                "metadata", "javascript", "thumbnails", "clean_pages", "embedded_files",
+                "hidden_text", "remove_links", "reset_fields")})
+        for key in scripts:                  # `scrub` vide le code, sans l'entrée
+            _forget(doc, key)
+    return _describe_cleaning(wanted, report, annotations, bool(scripts))
 
+
+def _describe_cleaning(wanted: List[str], report: dict, annotations: int, scripts: bool
+                       ) -> List[str]:
+    """Ce qui a été retiré, d'après ce que le contrôle avait trouvé : rien n'est
+    annoncé pour une option qui n'avait rien à retirer."""
+    done = []
+    if annotations:
+        done.append(_count(annotations, "annotation", "annotations") + " supprimée(s)")
     if "metadata" in wanted and (report["metadata_fields"] or report["xml_metadata"]):
         parts = []
         if report["metadata_fields"]:
@@ -128,10 +133,9 @@ def _clean(doc: "pymupdf.Document", wanted: List[str], report: dict) -> List[str
         done.append("Métadonnées retirées : " + ", ".join(parts))
     if scripts:
         done.append("Code JavaScript retiré")
-    done += [f"{_count(report[measure], *names)} {verb}"
-             for option, measure, names, verb in _REMOVED
-             if option in wanted and report[measure]]
-    return done
+    return done + [f"{_count(report[measure], *names)} {verb}"
+                   for option, measure, names, verb in _REMOVED
+                   if option in wanted and report[measure]]
 
 
 def _drop_annotations(doc: "pymupdf.Document") -> int:
@@ -313,7 +317,7 @@ class _Pass:
     def write(self) -> str:
         result, size = self.result, len(self.data)
         in_place = os.path.abspath(result["out_path"]) == os.path.abspath(result["path"])
-        if in_place and size >= result["size_before"] \
+        if in_place and size > result["size_before"] - _NOISE \
                 and not result["repaired"] and not result["cleaned"]:
             result.update(
                 status="unchanged", size_after=result["size_before"],

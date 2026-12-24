@@ -100,6 +100,14 @@ def _fit(image: QImage, target: QRect, rotate: bool) -> Tuple[QImage, QRect]:
     return image, rect
 
 
+def _image(page: "pymupdf.Page", dpi: int, grayscale: bool) -> QImage:
+    """Image d'une page, à cette résolution au plus. Vide si elle est illisible."""
+    image = rendering.render(page, _dpi_for(page.rect, dpi) / 72)
+    if grayscale and not image.isNull():
+        return image.convertToFormat(QImage.Format_Grayscale8)
+    return image
+
+
 def _paint(printer: QPrinter, pages: Sequence[Page], rotate: bool = True,
            progress: Optional[Callable[[int, int], bool]] = None) -> int:
     """Peint les pages sur l'imprimante. Renvoie le nombre de pages imprimées.
@@ -126,12 +134,9 @@ def _paint(printer: QPrinter, pages: Sequence[Page], rotate: bool = True,
                 break
             if position and not printer.newPage():
                 break
-            page = doc[index]
-            image = rendering.render(page, _dpi_for(page.rect, dpi) / 72)
+            image = _image(doc[index], dpi, grayscale)
             if image.isNull():
                 continue          # page illisible : on saute, sans tout perdre
-            if grayscale:
-                image = image.convertToFormat(QImage.Format_Grayscale8)
             image, rect = _fit(image, target, rotate)
             painter.drawImage(rect, image)
             done += 1

@@ -30,6 +30,11 @@ class ViewerToolBar(QToolBar):
         self.setIconSize(QSize(icons.SIZE, icons.SIZE))
         self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._add_save()
+        self._undo = self._add_action("undo", "Annuler", "la dernière modification  "
+                                      "(Ctrl+Z)", viewer.undo, QKeySequence.Undo)
+        self._redo = self._add_action(
+            "redo", "Rétablir", "ce qui vient d'être annulé  (Ctrl+Y)", viewer.redo,
+            QKeySequence.Redo, "Ctrl+Shift+Z")
         self.addSeparator()
         self._add_modes()
         self.addSeparator()
@@ -63,11 +68,13 @@ class ViewerToolBar(QToolBar):
         self._add_print()
         self._annotator.toolChanged.connect(self._refresh)
         self._settings.changed.connect(self._refresh)
+        viewer.session.stateChanged.connect(self._refresh_history)
         self._refresh()
+        self._refresh_history()
 
     # ---------------------------------------------------------- éléments --
     def _add_action(self, icon: str, name: str, tip: str, slot: Callable, *keys,
-                    shown: bool = False):
+                    shown: bool = False) -> QAction:
         """Bouton simple. Son nom n'est écrit que si `shown` ; les lecteurs d'écran
         l'annoncent toujours. Les raccourcis valent dès que le focus est quelque
         part dans la visionneuse."""
@@ -80,6 +87,7 @@ class ViewerToolBar(QToolBar):
         self.addAction(action)
         self.widgetForAction(action).setToolButtonStyle(
             Qt.ToolButtonTextBesideIcon if shown else Qt.ToolButtonIconOnly)
+        return action
 
     def _add_menu(self, button: QToolButton, entries: Iterable[Tuple]) -> QMenu:
         """Menu d'un bouton, à ouvrir par sa flèche. Chaque entrée : icône,
@@ -277,3 +285,8 @@ class ViewerToolBar(QToolBar):
             "forme, couleur, épaisseur et remplissage.")
         for action, setting, value in self._choices:
             action.setChecked(getattr(self._settings, setting) == value)
+
+    def _refresh_history(self):
+        history = self._viewer.session.history
+        self._undo.setEnabled(history.can_undo)
+        self._redo.setEnabled(history.can_redo)

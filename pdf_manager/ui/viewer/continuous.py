@@ -12,7 +12,8 @@ connaît les pixels de l'écran.
 from __future__ import annotations
 
 import math
-from typing import Iterable, List, Optional
+from bisect import bisect_right
+from typing import Callable, Iterable, List, Optional
 
 import pymupdf
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, Signal
@@ -168,6 +169,7 @@ class PageView(QLabel):
         self._press: Optional[QPoint] = None            # clic, ou début de glisser
         self._picked = None
         self._selected_text: List["pymupdf.Rect"] = []
+        self._found: tuple = None, ()                   # passage courant, tous
         self.setAlignment(Qt.AlignCenter)
         self.set_width(width)
         self.set_selected(False)
@@ -207,15 +209,19 @@ class PageView(QLabel):
         self._picked, self._selected_text = picked, list(selected_text)
         self.update()
 
+    def set_found(self, current, passages: Iterable):
+        """Passages trouvés par la recherche, dont le passage courant."""
+        self._found = current, passages
+        self.update()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         moving = len(self._stroke) > 1
-        if not (moving or self._picked or self._selected_text):
+        if not (moving or self._picked or self._selected_text or self._found[1]):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        previews.paint_selected_text(
-            painter, [self.to_screen(rect) for rect in self._selected_text])
+        self._paint_text_marks(painter)
         if self._picked:
             # Le cadre suit la souris : il montre où l'annotation va atterrir.
             frame = self.to_screen(self._picked)
@@ -226,6 +232,15 @@ class PageView(QLabel):
             previews.paint_stroke(painter, self._tool, self._stroke, self._pen,
                                   self.scale)
         painter.end()
+
+    def _paint_text_marks(self, painter: QPainter):
+        """Passages trouvés par la recherche, puis texte sélectionné."""
+        current, passages = self._found
+        for zones in passages:
+            previews.paint_passage(painter, [self.to_screen(zone) for zone in zones],
+                                   zones is current)
+        previews.paint_selected_text(
+            painter, [self.to_screen(rect) for rect in self._selected_text])
 
     # ------------------------------------------------------ coordonnées --
     def _corner(self) -> QPointF:
@@ -310,17 +325,21 @@ class ContinuousView(QScrollArea):
     doubleClicked = Signal(int, object)
     menuRequested = Signal(int, object, object)
     zoomRequested = Signal(float, object)    # crans de molette, point visé
+    pageShown = Signal(int)                  # la page courante a changé
 
     def __init__(self, session: Session):
         super().__init__()
         self._session = session
         self.zoom = 1.0
+        self.current_page = 0                    # demandée, ou au milieu de la vue
         self.page_views: List[PageView] = []
         self._selected: List[int] = []
         self._insert_point: Optional[int] = None
         self._tool = None, None                  # outil actif et son trait
         self._marks: dict = {}                   # page -> (cadre, texte sélectionné)
-        self._goal: Optional[int] = None         # page à montrer dès que possible
+        self._found: dict = {}                   # page -> (passage courant, tous)
+        self._goal: Optional[tuple] = None       # (page, zone) à montrer dès que possible
+        self._seen: Optional[int] = None         # défilement au dernier dessin
         self._column = _Column(self)
         self._column.pagesDropped.connect(self.pagesDropped)
         self._layout = QVBoxLayout(self._column)
@@ -388,10 +407,39 @@ class ContinuousView(QScrollArea):
             super().keyPressEvent(event)
 
     # ------------------------------------------------------------ pages --
-    def reveal(self, index: int):
-        """Fait défiler jusqu'au début de cette page."""
-        self._goal = index
+    def reveal(self, index: int, zone: Optional["pymupdf.Rect"] = None):
+        """Fait défiler jusqu'au début de cette page, ou jusqu'à cette zone de la page
+        si elle n'est pas déjà bien en vue."""
+        self._goal = index, zone
         self._schedule()
+
+    def reveal_if_hidden(self, index: int):
+        """Montre cette page, sans défiler si elle est déjà à l'écran."""
+        if not self._is_shown(self.page_views[index]):
+            self.reveal(index)
+
+    def _scroll_to(self, view: PageView, zone: Optional["pymupdf.Rect"]):
+        if zone is None:
+            self.verticalScrollBar().setValue(view.y())
+        else:
+            area = view.to_screen(zone).translated(view.pos())
+            self.ensureVisible(area.center().x(), area.center().y(),
+                               area.width() // 2 + 20, self.viewport().height() // 4)
+
+    def page_at(self, height: int) -> int:
+        """Page qui passe à cette hauteur de la vue."""
+        y = self.verticalScrollBar().value() + height
+        return max(0, bisect_right(self.page_views, y, key=lambda view: view.y()) - 1)
+
+    def _set_current(self, page: int):
+        if page != self.current_page:
+            self.current_page = page
+            self.pageShown.emit(page)
+
+    def _is_shown(self, view: PageView) -> bool:
+        """Cette page est-elle à l'écran, au moins en partie ?"""
+        top = self.verticalScrollBar().value()
+        return view.y() < top + self.viewport().height() and view.y() + view.height() > top
 
     def rebuild(self):
         """Refait la colonne. Chaque page réserve sa place ; elle n'est dessinée
@@ -403,6 +451,7 @@ class ContinuousView(QScrollArea):
             self._add_gap(page.number)
             self._add_page(page.number, page.rect)
         self._add_gap(len(self.page_views))
+        self._seen = None
         self._schedule()
 
     def _add_gap(self, position: int):
@@ -417,6 +466,7 @@ class ContinuousView(QScrollArea):
         view.set_selected(index in self._selected)
         view.set_tool(*self._tool)
         view.set_marks(*self._marks.get(index, (None, ())))
+        view.set_found(*self._found.get(index, (None, ())))
         view.clicked.connect(self.pageClicked)
         view.dragged.connect(self._drag)
         for name in ("strokeStarted", "strokeMoved", "strokeEnded", "doubleClicked",
@@ -445,9 +495,7 @@ class ContinuousView(QScrollArea):
         if self._session.doc.is_closed or not self.isVisible():
             return
         self._settle()
-        if self._goal is not None:
-            goal, self._goal = min(self._goal, len(self.page_views) - 1), None
-            self.verticalScrollBar().setValue(self.page_views[goal].y())
+        self._follow()
         height = max(1, self.viewport().height())
         top = self.verticalScrollBar().value()
         for view in self.page_views:
@@ -457,6 +505,18 @@ class ContinuousView(QScrollArea):
                 self._draw(view)
             elif not near and not view.pixmap().isNull():
                 view.draw(QPixmap())
+
+    def _follow(self):
+        """Va à la page demandée, qui reste la page courante tant que l'on ne défile
+        pas : la dernière d'un document n'arrive jamais en haut de la vue."""
+        bar, goal, self._goal = self.verticalScrollBar(), self._goal, None
+        if goal:
+            page = min(goal[0], len(self.page_views) - 1)
+            self._scroll_to(self.page_views[page], goal[1])
+            self._set_current(page)
+        elif bar.value() != self._seen:
+            self._set_current(self.page_at(self.viewport().height() // 2))
+        self._seen = bar.value()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -503,7 +563,17 @@ class ContinuousView(QScrollArea):
     def set_marks(self, marks: dict):
         """Repères à montrer : pour chaque page concernée, le cadre de l'annotation
         reprise (ou None) et les lignes de texte sélectionnées."""
-        for index in self._marks.keys() | marks.keys():
-            if index < len(self.page_views):
-                self.page_views[index].set_marks(*marks.get(index, (None, ())))
+        self._spread(PageView.set_marks, self._marks, marks)
         self._marks = marks
+
+    def set_found(self, found: dict):
+        """Passages trouvés : pour chaque page concernée, le passage courant (ou None)
+        et tous les passages."""
+        self._spread(PageView.set_found, self._found, found)
+        self._found = found
+
+    def _spread(self, setter: Callable, old: dict, new: dict):
+        """Transmet leurs repères aux pages qui en ont, ou qui n'en ont plus."""
+        for index in old.keys() | new.keys():
+            if index < len(self.page_views):
+                setter(self.page_views[index], *new.get(index, (None, ())))

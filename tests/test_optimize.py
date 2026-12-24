@@ -174,7 +174,7 @@ class OptimizeTest(FileCase):
         self.assertEqual(os.path.getsize(path), size)
 
     def test_protected_document_with_its_password(self):
-        path = make_encrypted(self.path("a.pdf"))
+        path = make_encrypted(self.path("a.pdf"), pages=8)
         result = optimize.optimize_file(path, password=PASSWORD, compress="max")
         self.assertEqual(result["status"], "done", result["error"])
         self.assertTrue(describe(path)["mot de passe"])
@@ -197,6 +197,17 @@ class OptimizeTest(FileCase):
         self.assertEqual(result["status"], "unchanged")
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
+
+    def test_a_few_bytes_are_no_gain(self):
+        """D'une écriture à l'autre, la taille varie d'elle-même de quelques octets."""
+        path = make_pdf(self.path("a.pdf"))
+        optimize.optimize_file(path)
+        with open(path, "rb") as f:
+            before = f.read()
+        shorter = lambda *args, **kwargs: before[:-10]
+        with mock.patch.object(pymupdf.Document, "tobytes", shorter):
+            result = optimize.optimize_file(path)
+        self.assertEqual(result["status"], "unchanged")
 
     def test_bigger_result_is_not_kept(self):
         path = make_pdf(self.path("a.pdf"), pages=30)

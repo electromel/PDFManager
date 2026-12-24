@@ -2,7 +2,7 @@
 previews.py
 ===========
 Ce qui se dessine par-dessus une page sans faire partie du PDF : texte
-sélectionné, annotation reprise, aperçu du tracé en cours.
+sélectionné, passages trouvés, annotation reprise, aperçu du tracé en cours.
 """
 
 from __future__ import annotations
@@ -22,6 +22,18 @@ def paint_selected_text(painter: QPainter, rects: Sequence[QRect]) -> None:
     wash.setAlpha(60)
     for rect in rects:
         painter.fillRect(rect, wash)
+
+
+def paint_passage(painter: QPainter, zones: Sequence[QRect], current: bool) -> None:
+    """Passage trouvé par la recherche ; le passage courant est encadré."""
+    wash = QColor(theme.GOLD)
+    wash.setAlpha(110 if current else 70)
+    for zone in zones:
+        painter.fillRect(zone.adjusted(-1, -1, 1, 1), wash)
+        if current:
+            painter.setPen(QPen(QColor(theme.GOLD), 2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(zone.adjusted(-2, -2, 2, 2))
 
 
 def paint_frame(painter: QPainter, rect: QRect, handles: bool = False) -> None:

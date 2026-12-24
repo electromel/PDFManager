@@ -11,14 +11,19 @@ sur les pages (`page_actions`).
 
 from __future__ import annotations
 
+from typing import Optional
+
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QMainWindow, QStackedWidget
 
 from ...core import document, files, ocr
 from .. import dialogs, tasks
 from .annotator import Annotator
 from .continuous import ContinuousView
+from .find_bar import FindBar
 from .page_actions import PageActions
+from .page_box import PageBox
 from .session import Session
 from .thumbnails import ThumbnailView
 from .toolbar import ViewerToolBar
@@ -53,6 +58,10 @@ class ViewerWindow(QMainWindow):
         self.setCentralWidget(self._stack)
         self.toolbar = ViewerToolBar(self)
         self.addToolBar(self.toolbar)
+        self.finder = FindBar(self)
+        self.addToolBar(Qt.BottomToolBarArea, self.finder)
+        self.page_box = PageBox(self.session, self.continuous)
+        self.statusBar().addPermanentWidget(self.page_box)
         self._connect()
         self.show_mode(CONTINUOUS)
         self._show_message("")
@@ -74,6 +83,11 @@ class ViewerWindow(QMainWindow):
         actions.message.connect(self._show_message)
         self.annotator.toolChanged.connect(self._on_tool_changed)
         self.annotator.message.connect(self._show_message)
+        self.finder.dismissed.connect(self.focus_pages)
+        self.page_box.dismissed.connect(self.focus_pages)
+        self.page_box.chosen.connect(self._go_to_page)
+        ask = QShortcut(QKeySequence("Ctrl+G"), self, self.page_box.ask)
+        ask.setContext(Qt.WidgetWithChildrenShortcut)
 
     def _show_message(self, text: str):
         """Barre d'état ; sans message, elle rappelle le mode d'emploi."""
@@ -119,10 +133,20 @@ class ViewerWindow(QMainWindow):
         view.set_zoom(max(ZOOM_MIN, min(ZOOM_MAX, view.zoom * factor)), spot)
         self._show_message(f"Zoom : {view.zoom * 100:.0f} %")
 
-    def show_page(self, index: int):
-        """Affiche cette page en grand."""
+    def show_page(self, index: int, zone=None):
+        """Affiche cette page en grand, ou cette zone de la page."""
         self.show_mode(CONTINUOUS)
-        self.continuous.reveal(index)
+        self.continuous.reveal(index, zone)
+
+    def _go_to_page(self, index: int):
+        self.show_page(index)
+        self.focus_pages()
+
+    def find(self, query: str = "", page: Optional[int] = None):
+        """Ouvre la recherche dans le document. Avec un texte, montre le premier
+        passage à partir de cette page."""
+        self.show_mode(CONTINUOUS)
+        self.finder.open(query, page)
 
     def focus_pages(self):
         """Clavier sur les pages : défilement et raccourcis agissent aussitôt."""
@@ -131,6 +155,21 @@ class ViewerWindow(QMainWindow):
     def createPopupMenu(self):
         """Pas de menu proposant de masquer la barre d'outils : rien ne permettrait
         de la faire revenir."""
+
+    # ---------------------------------------------- annuler, rétablir --
+    def undo(self):
+        self._show_change(self.session.undo(), "annulée", "Ctrl+Y la rétablit")
+
+    def redo(self):
+        self._show_change(self.session.redo(), "rétablie", "Ctrl+Z l'annule")
+
+    def _show_change(self, page, done: str, tip: str):
+        """Montre la page qui vient de changer, si elle n'est pas à l'écran."""
+        where = ""
+        if page is not None:
+            self.continuous.reveal_if_hidden(page)
+            where = f" (page {page + 1})"
+        self._show_message(f"Modification {done}{where}. {tip}.")
 
     # ---------------------------------------------- annotation ou pages --
     # Une même touche agit sur l'annotation ou le texte choisi, sinon sur les pages.
@@ -153,31 +192,43 @@ class ViewerWindow(QMainWindow):
         self.annotator.clear(family, *self.page_actions.targets())
 
     def keyPressEvent(self, event):
-        """Échap lâche d'abord ce qui est sélectionné, puis quitte l'outil."""
+        """Échap lâche d'abord ce qui est sélectionné, puis quitte l'outil, puis ferme
+        la recherche."""
         if event.key() != Qt.Key_Escape:
             super().keyPressEvent(event)
         elif self.annotator.release():
             self._show_message("")
         elif self.annotator.tool:
             self.annotator.set_tool(None)
+        elif self.finder.isVisible():
+            self.finder.dismiss()
 
     # ------------------------------------------------------- enregistrer --
+    def _risks(self):
+        """Ce que remplacer le fichier ferait perdre : titre, explication, bouton
+        pour passer outre."""
+        if self.session.outdated():
+            yield ("Fichier modifié ailleurs",
+                   "Un autre programme a modifié ce fichier depuis que vous l'avez "
+                   "ouvert. L'enregistrer effacerait ces changements.",
+                   "Remplacer le fichier")
+        if document.is_signed(self.session.doc) and not self._signature_waived:
+            yield ("Document signé",
+                   "Ce document porte une signature électronique. L'enregistrer avec "
+                   "vos modifications la rend invalide.", "Enregistrer quand même")
+
     def save(self) -> bool:
         """Remplace le fichier. Renvoie False si le travail n'est pas enregistré."""
         if not self.session.modified:
             self._show_message("Aucune modification à enregistrer.")
             return True
-        if document.is_signed(self.session.doc) and not self._signature_waived:
-            choice = dialogs.choose(
-                self, "Document signé",
-                "Ce document porte une signature électronique. L'enregistrer avec vos "
-                "modifications la rend invalide.",
-                "Enregistrer une copie…", "Enregistrer quand même")
+        for title, text, accept in self._risks():
+            choice = dialogs.choose(self, title, text, "Enregistrer une copie…", accept)
             if choice is None:
                 return False
-            if choice == "Enregistrer une copie…":
+            if choice != accept:
                 return self.save_as()
-            self._signature_waived = True
+        self._signature_waived = True
         return self._write(self.session.path)
 
     def save_as(self) -> bool:

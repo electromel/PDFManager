@@ -102,25 +102,60 @@ class SearchTest(FileCase):
         with self.assertRaises(document.PasswordError):
             self.search(make_encrypted(self.path("c.pdf")), "x")
 
+    def page(self, *lines):
+        """Page contenant ces lignes de texte."""
+        doc = pymupdf.open()
+        self.addCleanup(doc.close)
+        page = doc.new_page()
+        for number, line in enumerate(lines):
+            top = 72 + 20 * number
+            page.insert_htmlbox((72, top, 560, top + 20), line)
+        return page
+
     def test_same_text_written_differently(self):
-        text = ("Le contrat de bail\ncommercial, signé à l’étude,\nprévoit une "
-                "indem-\nnité hors d’œuvre – voir l’article 12-b")
+        page = self.page("Le contrat de bail", "commercial, signé à l’étude,",
+                         "prévoit une indem-", "nité hors d’œuvre – voir l’article 12-b")
         for query in ("bail commercial", "BAIL  commercial", "signe a l'etude",
                       "indemnité hors", "indem-nité", "hors d'oeuvre voir",
                       "article 12-B", "mercial, s"):
             with self.subTest(query):
-                self.assertIsNotNone(text_layer.find(text, query))
+                self.assertEqual(len(text_layer.locate(page, query)), 1)
         for query in ("bail résidentiel", "", " - "):
             with self.subTest(query):
-                self.assertIsNone(text_layer.find(text, query))
+                self.assertEqual(text_layer.locate(page, query), [])
+
+    def test_zones(self):
+        """Une zone par ligne, sur la page telle qu'elle s'affiche ; un mot coupé en
+        a une de chaque côté de la coupure."""
+        page = self.page("Le contrat de bail", "commercial prévoit une indem-",
+                         "nité hors du bail")
+        for rotation in (0, 90, 180, 270):
+            page.set_rotation(rotation)
+            for query, words in (("bail commercial", ("bail", "commercial")),
+                                 ("une indemnité", ("une indem-", "nité"))):
+                with self.subTest(query, rotation=rotation):
+                    [zones] = text_layer.locate(page, query)
+                    drawn = [page.search_for(word)[0] * page.rotation_matrix
+                             for word in words]
+                    self.assertEqual(len(zones), 2)
+                    for zone, expected in zip(zones, drawn):
+                        self.assertLess(abs(zone.x0 - expected.x0)
+                                        + abs(zone.y1 - expected.y1), 8)
+        self.assertEqual(len(text_layer.locate(page, "bail")), 2)
+
+    def test_page_without_text(self):
+        with pymupdf.open(make_scan(self.path("scan.pdf"))) as doc:
+            self.assertIsNone(text_layer.locate(doc[0], "contrat"))
 
     def test_extract(self):
-        text = " ".join(f"mot{n}" for n in range(40))
-        count, extract = text_layer.find(text + " mot20", "mot20 mot21")
-        self.assertEqual(count, 1)
-        self.assertTrue(extract.startswith("… mot14 "), extract)
-        self.assertTrue(extract.endswith(" mot30 …"), extract)
-        self.assertEqual(text_layer.find("a b a", "a")[0], 2)
+        words = [f"mot{n}" for n in range(40)] + ["mot20"]
+        page = self.page(*(" ".join(words[n:n + 8]) for n in range(0, 48, 8)))
+        [hit] = text_layer.search(page.parent, "mot20 mot21")["hits"]
+        self.assertEqual(hit["count"], 1)
+        self.assertTrue(hit["extract"].startswith("… mot14 "), hit["extract"])
+        self.assertTrue(hit["extract"].endswith(" mot30 …"), hit["extract"])
+        [hit] = text_layer.search(page.parent, "mot20")["hits"]
+        self.assertEqual(hit["count"], 2)
 
 
 if __name__ == "__main__":

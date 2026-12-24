@@ -299,38 +299,43 @@ def move_annot(doc: "pymupdf.Document", index: int, xref: int,
 
 def _shifted_copy(page: "pymupdf.Page", annot: "pymupdf.Annot", shift
                   ) -> Optional["pymupdf.Annot"]:
-    """Copie décalée. Un tracé ou un surlignage n'a pas de rectangle que l'on
-    pourrait simplement déplacer, seulement des sommets."""
+    """Copie décalée, ou None pour une annotation d'une autre sorte."""
+    if annot.type[0] == pymupdf.PDF_ANNOT_FREE_TEXT:
+        return _write_text(page, annot.rect + (*shift, *shift), annot.info["content"],
+                           _text_style(annot))
+    copy = _shifted_shape(page, annot, shift)
+    if copy:
+        copy.set_colors(stroke=annot.colors["stroke"] or None,
+                        fill=annot.colors["fill"] or None)
+        copy.set_border(width=_width(annot))
+        copy.set_info(subject=annot.info["subject"])
+        copy.update(blend_mode=annot.blendmode, opacity=_opacity(annot))
+    return copy
+
+
+def _shifted_shape(page: "pymupdf.Page", annot: "pymupdf.Annot", shift
+                   ) -> Optional["pymupdf.Annot"]:
+    """La même forme, décalée. Un tracé ou un surlignage n'a pas de rectangle que
+    l'on pourrait simplement déplacer, seulement des sommets."""
     kind, points = annot.type[0], annot.vertices or []
-    rect = annot.rect + (shift.x, shift.y, shift.x, shift.y)
 
     def moved(point) -> tuple:
         return point[0] + shift.x, point[1] + shift.y
 
-    if kind == pymupdf.PDF_ANNOT_FREE_TEXT:
-        return _write_text(page, rect, annot.info["content"], _text_style(annot))
     if kind == pymupdf.PDF_ANNOT_INK:
-        copy = page.add_ink_annot([[moved(p) for p in stroke] for stroke in points])
-    elif kind == pymupdf.PDF_ANNOT_LINE:
+        return page.add_ink_annot([[moved(p) for p in stroke] for stroke in points])
+    if kind == pymupdf.PDF_ANNOT_LINE:
         copy = page.add_line_annot(moved(points[0]), moved(points[-1]))
         if annot.line_ends:
             copy.set_line_ends(*annot.line_ends)
-    elif kind == pymupdf.PDF_ANNOT_HIGHLIGHT:
-        copy = page.add_highlight_annot(
+        return copy
+    if kind == pymupdf.PDF_ANNOT_HIGHLIGHT:
+        return page.add_highlight_annot(
             [pymupdf.Quad([moved(p) for p in points[i:i + 4]])
              for i in range(0, len(points), 4)])
-    elif kind == pymupdf.PDF_ANNOT_CIRCLE:
-        copy = page.add_circle_annot(rect)
-    elif kind == pymupdf.PDF_ANNOT_SQUARE:
-        copy = page.add_rect_annot(rect)
-    else:
-        return None
-    copy.set_colors(stroke=annot.colors["stroke"] or None,
-                    fill=annot.colors["fill"] or None)
-    copy.set_border(width=_width(annot))
-    copy.set_info(subject=annot.info["subject"])
-    copy.update(blend_mode=annot.blendmode, opacity=_opacity(annot))
-    return copy
+    draw = {pymupdf.PDF_ANNOT_CIRCLE: page.add_circle_annot,
+            pymupdf.PDF_ANNOT_SQUARE: page.add_rect_annot}.get(kind)
+    return draw and draw(annot.rect + (*shift, *shift))
 
 
 def _width(annot: "pymupdf.Annot") -> float:

@@ -112,11 +112,16 @@ QToolBar {
     spacing: 2px;
 }
 
+#FindBar {
+    border-top: 1px solid $BORDER;
+    border-bottom: none;
+}
+
 QToolBar QToolButton {
     background: transparent;
     border: none;
     border-radius: 2px;
-    padding: 10px 11px;
+    padding: 8px 7px;
     margin: 0 1px;
     font-size: 12px;
     font-weight: 600;
@@ -130,6 +135,11 @@ QToolBar QToolButton:hover {
 
 QToolBar QToolButton:pressed {
     background: $PRESSED;
+}
+
+/* Bouton qui n'ouvre qu'un menu : place pour la flèche, à droite de l'icône. */
+QToolBar QToolButton[popupMode="2"] {
+    padding-right: 16px;
 }
 
 /* Flèche qui donne accès aux boutons repliés : la marge ci-dessus est plus
@@ -164,7 +174,7 @@ QToolBar QToolButton::menu-indicator {
     background: transparent;
     border: none;
     border-radius: 1px;
-    padding: 5px 9px;
+    padding: 5px 6px;
     margin: 0;
 }
 
@@ -313,6 +323,34 @@ QStatusBar {
     color: $STEEL;
     font-size: 11px;
     padding: 2px 8px;
+}
+
+QStatusBar QSpinBox {
+    background: $INK;
+    color: $SURFACE;
+    border: 1px solid $INK_SOFT;
+    border-radius: 2px;
+    padding: 1px 6px;
+    font-size: 11px;
+    selection-background-color: $STEEL;
+}
+
+QStatusBar QSpinBox:focus { border-color: $SURFACE; }
+
+/* Sans position, ses flèches masquées prendraient toute la place du texte. */
+QStatusBar QSpinBox::up-button, QStatusBar QSpinBox::down-button {
+    subcontrol-origin: margin;
+    width: 0;
+    border: none;
+}
+
+/* Son champ intérieur prendrait sinon les marges des champs de saisie. */
+QStatusBar QSpinBox QLineEdit {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: $SURFACE;
+    font-size: 11px;
 }
 
 /* ═══ TABS ═════════════════════════════════════════════════════════ */

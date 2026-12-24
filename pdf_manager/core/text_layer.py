@@ -122,29 +122,62 @@ def _plain(word: str) -> str:
     return "".join(c for c in letters if not unicodedata.combining(c)).casefold()
 
 
-def _words(text: str) -> List[Tuple[str, str]]:
-    """Mots du texte, et leur forme simplifiée."""
-    joined = re.sub(r"(?<=\w)[-\u00ad]\s*\n\s*(?=\w)", "", text)
-    pairs = ((word, _plain(word)) for word in joined.split())
-    return [(word, plain) for word, plain in pairs if plain]
+class _Word(NamedTuple):
+    text: str
+    plain: str
+    boxes: List[Tuple[tuple, "pymupdf.Rect"]]        # ligne, cadre
 
 
-def find(text: str, query: str) -> Optional[Tuple[int, str]]:
-    """Nombre d'apparitions de cette expression, et le premier passage. None si
-    elle n'y est pas. Les retours à la ligne ne comptent pas."""
-    words = _words(text)
-    wanted = " ".join(plain for _word, plain in _words(query))
-    plain_text = " ".join(plain for _word, plain in words)
-    at = plain_text.find(wanted) if wanted else -1
+def _words(page: "pymupdf.Page") -> List[_Word]:
+    """Mots de la page. Coupé en fin de ligne, un mot n'en fait qu'un."""
+    words: List[_Word] = []
+    for x0, y0, x1, y1, text, block, line, _number in page.get_text("words"):
+        boxes = [((block, line), pymupdf.Rect(x0, y0, x1, y1))]
+        if words and boxes[0][0] != words[-1].boxes[-1][0] \
+                and re.search(r"\w[-‐\u00ad]$", words[-1].text) and re.match(r"\w", text):
+            start = words.pop()
+            text, boxes = start.text[:-1] + text, start.boxes + boxes
+        words.append(_Word(text, _plain(text), boxes))
+    return [word for word in words if word.plain]
+
+
+def _find(words: List[_Word], query: str) -> List[Tuple[int, int]]:
+    """Endroits où se trouve cette expression : premier et dernier mots. Les retours
+    à la ligne ne comptent pas."""
+    wanted = " ".join(filter(None, map(_plain, query.split())))
+    text = " ".join(word.plain for word in words)
+    at = text.find(wanted) if wanted else -1
     if at < 0:
-        return None
-    starts = list(accumulate((len(plain) + 1 for _word, plain in words), initial=0))
-    first = bisect_right(starts, at) - 1
-    last = bisect_right(starts, at + len(wanted) - 1) - 1
+        return []
+    starts = list(accumulate((len(word.plain) + 1 for word in words), initial=0))
+    found = []
+    while at >= 0:
+        end = at + len(wanted)
+        found.append((bisect_right(starts, at) - 1, bisect_right(starts, end - 1) - 1))
+        at = text.find(wanted, end)
+    return found
+
+
+def _extract(words: List[_Word], first: int, last: int) -> str:
+    """Un passage, avec les mots qui l'entourent."""
     begin, end = max(0, first - _BEFORE), min(len(words), last + 1 + _AFTER)
-    passage = " ".join(word for word, _plain in words[begin:end])
-    return plain_text.count(wanted), ("… " * (begin > 0) + passage
-                                      + " …" * (end < len(words)))
+    return ("… " * (begin > 0) + " ".join(word.text for word in words[begin:end])
+            + " …" * (end < len(words)))
+
+
+def locate(page: "pymupdf.Page", query: str) -> Optional[List[list]]:
+    """Passages de la page où se trouve cette expression, dans l'ordre de lecture :
+    pour chacun, une zone par ligne, telle que la page s'affiche. None si la page
+    n'a pas de texte."""
+    words, passages = _words(page), []
+    if not words:
+        return None
+    for first, last in _find(words, query):
+        zones: dict = {}
+        for line, box in (each for word in words[first:last + 1] for each in word.boxes):
+            zones[line] = zones[line] | box if line in zones else box
+        passages.append([zone * page.rotation_matrix for zone in zones.values()])
+    return passages
 
 
 def search(doc: "pymupdf.Document", query: str,
@@ -157,9 +190,10 @@ def search(doc: "pymupdf.Document", query: str,
         if progress:
             progress(page.number / doc.page_count,
                      f"Page {page.number + 1} sur {doc.page_count}…")
-        text = page.get_text()
-        has_text = has_text or bool(text.strip())
-        found = find(text, query)
+        words = _words(page)
+        has_text = has_text or bool(words)
+        found = _find(words, query)
         if found:
-            hits.append({"page": page.number, "count": found[0], "extract": found[1]})
+            hits.append({"page": page.number, "count": len(found),
+                         "extract": _extract(words, *found[0])})
     return {"hits": hits, "has_text": has_text}

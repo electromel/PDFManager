@@ -16,14 +16,14 @@ from PySide6.QtGui import QDropEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QListWidget
 
-from pdf_manager.core import annotations, ocr
+from pdf_manager.core import annotations, document, ocr
 from pdf_manager.ui import icons, rendering
 from pdf_manager.ui.library.gallery import THUMB as CARD_THUMB
-from pdf_manager.ui.viewer import page_drag, tools
+from pdf_manager.ui.viewer import find_bar, page_drag, tools
 from pdf_manager.ui.viewer.continuous import PAGE_WIDTH
 from pdf_manager.ui.viewer.dialogs import select_combo
 from pdf_manager.ui.viewer.thumbnails import THUMB
-from pdf_manager.ui.viewer.window import THUMBNAILS, ZOOM_MIN
+from pdf_manager.ui.viewer.window import CONTINUOUS, THUMBNAILS, ZOOM_MIN
 
 
 class ViewerCase(QtCase):
@@ -348,7 +348,7 @@ class ViewsTest(ViewsCase):
             self.assertAlmostEqual(self.pages.zoom, zoom)
             after = self.under(spot, 3)
             self.assertAlmostEqual(after.y, before.y, delta=3)
-            if zoom > 1:                     # sinon la page, étroite, est centrée
+            if zoom > 1.5:                   # sinon les bords de la page se voient
                 self.assertAlmostEqual(after.x, before.x, delta=3)
 
     def test_fit_to_width(self):
@@ -579,6 +579,368 @@ class AnnotationTest(ViewerCase):
         self.assertIsNone(self.panel.annotator.tool)
 
 
+class UndoTest(ViewerCase):
+    """Annuler rend exactement le document d'avant, quelle que soit l'action."""
+
+    def use(self, tool, *points):
+        self.panel.annotator.set_tool(tool)
+        self.drag(*points) if len(points) > 1 else self.click(*points)
+        self.panel.annotator.set_tool(None)
+
+    def fingerprint(self):
+        """Tout ce qui se voit et tout ce que porte le document, s'il était enregistré
+        maintenant : écrire arrondit les coordonnées."""
+        with document.open_bytes(document.snapshot(self.doc)) as doc:
+            return ([(page.rotation, page.get_text(),
+                      hash(page.get_pixmap(dpi=50).samples),
+                      [(annot.type[1], tuple(annot.rect), annot.info["content"])
+                       for annot in page.annots()],
+                      [(field.field_name, field.field_value) for field in page.widgets()],
+                      [link["kind"] for link in page.get_links()])
+                     for page in doc],
+                    doc.get_toc(), doc.get_page_labels(), doc.embfile_names(),
+                    doc.metadata["title"])
+
+    def assertShown(self):
+        """Les deux vues montrent le document tel qu'il est."""
+        count = self.doc.page_count
+        self.assertEqual(len(self.panel.continuous.page_views), count)
+        self.assertEqual(self.panel.thumbnails.count(), count)
+
+    def test_every_action(self):
+        panel = self.open(make_rich_pdf(self.path("a.pdf")))
+        actions = panel.page_actions
+        self.dialogs.answers["Supprimer ?"] = "Oui"
+        self.dialogs.forms["TextDialog"] = lambda dialog: dialog.edit.setPlainText("Note")
+        steps = {
+            "pivoter": lambda: (self.select(1), actions.rotate(90)),
+            "déplacer": lambda: actions.move([2], 0),
+            "copier et coller": lambda: (self.select(0), actions.copy(), actions.paste(2)),
+            "couper": lambda: (self.select(1), actions.cut()),
+            "supprimer": lambda: (self.select(1), actions.delete()),
+            "surligner": lambda: self.use(tools.HIGHLIGHT, (70, 60), (150, 76)),
+            "marqueur": lambda: self.use(tools.MARKER, (100, 300), (200, 310)),
+            "dessiner": lambda: self.use(tools.RECT, (300, 300), (400, 400)),
+            "écrire": lambda: self.use(tools.TEXT, (300, 500)),
+            "déplacer un dessin": lambda: self.use(tools.PICK, (300, 350), (250, 350)),
+            "effacer un surlignage": lambda: panel.clear_annotations("highlight"),
+            "reconnaître": panel.run_ocr,
+        }
+        states = [self.fingerprint()]
+        for name, action in steps.items():
+            with self.subTest(name):
+                action()
+                self.settle()
+                states.append(self.fingerprint())
+                self.assertNotEqual(states[-1], states[-2])
+                self.assertTrue(self.modified())
+        self.window.activateWindow()         # la progression a pris l'écran
+        self.settle()
+        for state in reversed(states[:-1]):
+            self.press(Qt.Key_Z, Qt.ControlModifier)
+            self.assertEqual(self.fingerprint(), state)
+            self.assertShown()
+        self.assertFalse(self.modified())
+        self.assertFalse(panel.toolbar._undo.isEnabled())
+        self.press(Qt.Key_Z, Qt.ControlModifier)             # plus rien à annuler
+        for state in states[1:]:
+            self.press(Qt.Key_Y, Qt.ControlModifier)
+            self.assertEqual(self.fingerprint(), state)
+            self.assertShown()
+        self.assertFalse(panel.toolbar._redo.isEnabled())
+        self.assertTrue(self.modified())
+
+    def test_the_page_that_changes_is_shown(self):
+        panel = self.open(make_pdf(self.path("a.pdf"), pages=12))
+        bar = panel.continuous.verticalScrollBar()
+        panel.show_page(8)
+        self.settle()
+        panel.session.edit(lambda doc: annotations.add_text_box(doc, 8, (72, 200), "Note"),
+                           page=8)
+        self.settle()
+        there = bar.value()
+        panel.undo()
+        self.settle()
+        self.assertEqual(bar.value(), there)                 # déjà à l'écran
+        self.assertIn("(page 9)", self.status())
+        bar.setValue(0)
+        panel.redo()
+        self.settle()
+        self.assertEqual(bar.value(), self.label(8).y())
+        self.assertEqual(added_texts(self.doc), ["Note"])
+
+    def test_a_failure_changes_nothing(self):
+        panel = self.open(make_pdf(self.path("a.pdf")))
+
+        def fail_halfway(doc):
+            doc.delete_page(0)
+            raise ValueError("page illisible")
+        with self.assertRaises(ValueError):
+            panel.session.edit(fail_halfway)
+        self.assertEqual(self.orders(), ["Page 1", "Page 2", "Page 3"])
+        self.assertShown()
+        self.assertFalse(self.modified() or panel.session.history.can_undo)
+
+    def test_after_saving(self):
+        """Enregistrer n'empêche pas de revenir en arrière."""
+        path = make_pdf(self.path("a.pdf"))
+        panel = self.open(path)
+        self.select(0)
+        panel.page_actions.rotate(90)
+        self.assertTrue(panel.save())
+        self.assertFalse(self.modified())
+        panel.undo()
+        self.assertEqual((self.rotations(), self.modified()), ([0, 0, 0], True))
+        self.assertTrue(panel.save())
+        with pymupdf.open(path) as saved:
+            self.assertEqual([page.rotation for page in saved], [0, 0, 0])
+
+    def test_protected_document(self):
+        panel = self.open_protected()
+        panel.page_actions.rotate(90)
+        panel.undo()
+        self.assertEqual(self.rotations(), [0])
+        panel.redo()
+        self.assertTrue(panel.save())
+        self.assertTrue(describe(self.path("a.pdf"), PASSWORD)["mot de passe"])
+
+    def open_protected(self):
+        self.dialogs.inputs = [PASSWORD]
+        return self.open(make_encrypted(self.path("a.pdf")))
+
+
+class FindTest(ViewerCase):
+    """Recherche dans le document ouvert."""
+
+    def setUp(self):
+        super().setUp()
+        self.panel = self.open(make_pdf(self.path("a.pdf"), pages=8))
+        self.finder = self.panel.finder
+
+    def search(self, text):
+        """Ctrl+F, puis saisie au clavier."""
+        self.press(Qt.Key_F, Qt.ControlModifier)
+        QTest.keyClicks(self.app.focusWidget(), text)
+        self.wait_until(lambda: not self.finder._timer.isActive())
+        self.settle()
+
+    def assertAt(self, summary, page):
+        """Ce passage est le passage courant, et il est à l'écran."""
+        self.settle()
+        self.assertEqual(self.finder.status.text(), summary)
+        [view] = [each for each in self.panel.continuous.page_views if each._found[0]]
+        self.assertEqual(view.index, page)
+        spot = view.to_screen(view._found[0][0]).center() + view.pos()
+        top = self.panel.continuous.verticalScrollBar().value()
+        self.assertTrue(top < spot.y() < top + self.panel.continuous.viewport().height())
+
+    def marked(self):
+        """Pages où des passages sont surlignés, avec leur nombre."""
+        return {view.index: len(view._found[1])
+                for view in self.panel.continuous.page_views if view._found[1]}
+
+    def test_from_one_passage_to_the_next(self):
+        self.search("hello")
+        self.assertAt("1 sur 8", 0)
+        self.assertEqual(self.marked(), dict.fromkeys(range(8), 1))
+        for key, modifier, summary, page in (
+                (Qt.Key_Return, Qt.NoModifier, "2 sur 8", 1),
+                (Qt.Key_F3, Qt.NoModifier, "3 sur 8", 2),
+                (Qt.Key_F3, Qt.ShiftModifier, "2 sur 8", 1),
+                (Qt.Key_Return, Qt.ShiftModifier, "1 sur 8", 0),
+                (Qt.Key_F3, Qt.ShiftModifier, "8 sur 8", 7),        # en boucle
+                (Qt.Key_F3, Qt.NoModifier, "1 sur 8", 0)):
+            self.press(key, modifier)
+            self.assertAt(summary, page)
+        self.panel.focus_pages()
+        self.press(Qt.Key_F3)                # vaut aussi depuis les pages
+        self.assertAt("2 sur 8", 1)
+
+    def test_passages_are_highlighted(self):
+        view = self.label(0)
+        self.settle()
+        before = view.grab().toImage()
+        self.search("hello world")
+        after, spot = view.grab().toImage(), view.to_screen(view._found[0][0])
+        density = after.devicePixelRatio()
+        corner = spot.topLeft() * density
+        self.assertNotEqual(before.pixelColor(corner), after.pixelColor(corner))
+        self.assertEqual(before.pixelColor(corner / 2), after.pixelColor(corner / 2))
+
+    def test_starts_from_what_is_shown(self):
+        self.panel.show_page(5)
+        self.settle()
+        self.search("hello")
+        self.assertAt("6 sur 8", 5)
+        self.search("page 2")                # il n'y en a que plus haut
+        self.assertAt("1 sur 1", 1)
+
+    def test_close(self):
+        self.search("hello")
+        self.press(Qt.Key_Escape)
+        self.assertFalse(self.finder.isVisible())
+        self.assertEqual(self.marked(), {})
+        self.assertTrue(self.panel.continuous.hasFocus())
+        self.press(Qt.Key_F3)                # reprend la même recherche
+        self.wait_until(lambda: self.finder.status.text() == "1 sur 8")
+        self.panel.focus_pages()
+        self.press(Qt.Key_Escape)
+        self.assertFalse(self.finder.isVisible())
+
+    def test_nothing_found(self):
+        self.search("introuvable")
+        self.assertEqual(self.finder.status.text(), "Aucun résultat")
+        self.press(Qt.Key_F3)
+        self.finder.edit.clear()
+        self.search("")
+        self.assertEqual((self.finder.status.text(), self.marked()), ("", {}))
+        self.panel = self.open(make_scan(self.path("scan.pdf")))
+        self.finder = self.panel.finder
+        self.search("contrat")
+        self.assertIn("lancez d'abord l'OCR", self.finder.status.text())
+
+    def test_long_document_does_not_freeze(self):
+        """Une page par tranche : le premier passage est montré sans attendre la fin,
+        et la recherche s'arrête avec la barre."""
+        with mock.patch.object(find_bar, "_SLICE", 0):
+            status = self.finder.status
+            with mock.patch.object(status, "setText", wraps=status.setText) as said:
+                self.finder.open("hello")
+                self.wait_until(lambda: not self.finder._timer.isActive())
+            self.assertEqual([call.args[0] for call in said.call_args_list],
+                             [f"1 sur {read}…" for read in range(1, 8)] + ["1 sur 8"])
+            self.assertAt("1 sur 8", 0)
+            self.finder.open("world")
+            self.app.processEvents()
+            self.finder.dismiss()
+            self.settle()
+            self.assertEqual(self.finder._found, [])
+
+    def test_passages_follow_the_document(self):
+        self.search("hello")
+        self.press(Qt.Key_F3)
+        self.press(Qt.Key_F3)
+        self.assertAt("3 sur 8", 2)
+        zone = self.label(2)._found[0][0]
+        # Annoter ou pivoter la page : le passage courant reste le même.
+        self.panel.session.edit(lambda doc: annotations.highlight_lines(doc, 2, [zone]),
+                                page=2)
+        self.assertAt("3 sur 8", 2)
+        self.select(2)
+        self.panel.page_actions.rotate(90)
+        self.wait_until(lambda: not self.finder._timer.isActive())
+        self.assertAt("3 sur 8", 2)
+        self.assertGreater(self.label(2)._found[0][0].x0, zone.x0)
+        self.dialogs.answers["Supprimer ?"] = "Oui"
+        self.select(0, 1)
+        self.panel.page_actions.delete()
+        self.wait_until(lambda: self.finder.status.text().endswith("sur 6"))
+        self.assertEqual(self.marked(), dict.fromkeys(range(6), 1))
+
+    def test_from_the_thumbnails(self):
+        self.search("hello")
+        self.panel.show_mode(THUMBNAILS)
+        self.panel.focus_pages()
+        self.press(Qt.Key_F3)
+        self.assertTrue(self.panel.continuous.isVisible())
+        self.assertAt("2 sur 8", 1)
+
+    def test_list_and_document_have_their_own(self):
+        """Ctrl+F cherche là où l'on se trouve."""
+        self.window.gallery.setFocus()
+        self.press(Qt.Key_F, Qt.ControlModifier)
+        self.assertTrue(self.window.search_edit.hasFocus())
+        self.panel.focus_pages()
+        self.press(Qt.Key_F, Qt.ControlModifier)
+        self.assertTrue(self.finder.edit.hasFocus())
+
+
+class PageNumberTest(ViewerCase):
+    """Numéro de la page affichée."""
+
+    def setUp(self):
+        super().setUp()
+        self.panel = self.open(make_pdf(self.path("a.pdf"), pages=8))
+        self.settle()
+
+    def ask(self, text):
+        self.press(Qt.Key_G, Qt.ControlModifier)
+        QTest.keyClicks(self.app.focusWidget(), text)
+
+    def assertPage(self, number, count=8):
+        self.settle()
+        self.assertEqual(self.panel.page_box.text(), f"Page {number} sur {count}")
+
+    def test_number_is_readable(self):
+        """Le texte se voit : clair sur fond sombre, et entier."""
+        box = self.panel.page_box
+        image = box.grab().toImage()
+        light = [x for x in range(image.width()) for y in range(3, image.height() - 3)
+                 if image.pixelColor(x, y).lightness() > 150]
+        self.assertGreater(max(light) - min(light),
+                           box.fontMetrics().horizontalAdvance("Page 1 sur 8") * 0.8)
+
+    def test_follows_the_view(self):
+        self.assertPage(1)
+        bar = self.panel.continuous.verticalScrollBar()
+        bar.setValue(self.label(4).y())
+        self.assertPage(5)
+        bar.setValue(bar.maximum())
+        self.assertPage(8)
+
+    def test_go_to_a_page(self):
+        bar = self.panel.continuous.verticalScrollBar()
+        for number in (6, 2, 8):
+            self.ask(str(number))
+            self.assertNotEqual(bar.value(), self.label(number - 1).y())
+            self.press(Qt.Key_Return)
+            self.assertPage(number)
+            self.assertEqual(bar.value(), min(self.label(number - 1).y(), bar.maximum()))
+            self.assertTrue(self.panel.continuous.hasFocus())
+
+    def test_last_page_of_a_view_that_shows_them_all(self):
+        """Rien à faire défiler, mais la page demandée est la page courante."""
+        self.panel.show_mode(CONTINUOUS)
+        while self.panel.continuous.zoom > ZOOM_MIN:
+            self.panel.zoom_out()
+        self.ask("8")
+        self.press(Qt.Key_Return)
+        self.assertPage(8)
+
+    def test_abandoned(self):
+        for leave in (lambda: self.press(Qt.Key_Escape),
+                      lambda: self.panel.continuous.setFocus()):
+            self.ask("7")
+            leave()
+            self.assertPage(1)
+            self.assertTrue(self.panel.continuous.hasFocus())
+
+    def test_leaving_for_another_field(self):
+        self.ask("7")
+        self.press(Qt.Key_F, Qt.ControlModifier)
+        self.assertPage(1)
+        self.assertTrue(self.panel.finder.edit.hasFocus())
+
+    def test_from_the_thumbnails(self):
+        self.panel.show_mode(THUMBNAILS)
+        self.panel.focus_pages()
+        self.ask("3")
+        self.press(Qt.Key_Return)
+        self.assertTrue(self.panel.continuous.isVisible())
+        self.assertPage(3)
+
+    def test_follows_the_number_of_pages(self):
+        self.panel.show_page(7)
+        self.assertPage(8)
+        self.dialogs.answers["Supprimer ?"] = "Oui"
+        self.select(5, 6, 7)
+        self.panel.page_actions.delete()
+        self.assertPage(5, 5)
+        self.panel.undo()
+        self.settle()
+        self.assertTrue(self.panel.page_box.text().endswith(" sur 8"))
+
+
 class SavingTest(ViewerCase):
     def edit(self):
         """Une modification de chaque sorte : texte ajouté, page pivotée."""
@@ -723,6 +1085,29 @@ class SavingTest(ViewerCase):
             self.save()
             self.assertFalse(self.modified())
         self.assertEqual(self.dialogs.titles("box"), ["Document signé"])
+
+    def test_file_changed_by_another_program(self):
+        """L'autre version n'est pas effacée sans le dire."""
+        path = make_pdf(self.path("a.pdf"))
+        self.open(path)
+        self.edit()
+        make_pdf(path, pages=7)
+        self.dialogs.answers["Fichier modifié ailleurs"] = "Annuler"
+        self.assertFalse(self.panel.save())
+        self.assertEqual(len(page_texts(path)), 7)
+        self.dialogs.answers["Fichier modifié ailleurs"] = "Enregistrer une copie…"
+        self.dialogs.save_path = self.path("copie.pdf")
+        self.assertTrue(self.panel.save())
+        self.assertEqual((len(page_texts(path)), len(page_texts(self.path("copie.pdf")))),
+                         (7, 3))
+        self.edit()
+        make_pdf(self.path("copie.pdf"), pages=7)
+        self.dialogs.answers["Fichier modifié ailleurs"] = "Remplacer le fichier"
+        for _twice in range(2):              # une fois remplacé, plus de question
+            self.assertTrue(self.panel.save())
+            self.assertEqual(len(page_texts(self.path("copie.pdf"))), 3)
+            self.edit()
+        self.assertEqual(self.dialogs.titles("box"), ["Fichier modifié ailleurs"] * 3)
 
     def test_locked_file_keeps_the_work(self):
         path = make_pdf(self.path("a.pdf"))

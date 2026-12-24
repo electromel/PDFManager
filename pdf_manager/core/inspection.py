@@ -120,6 +120,23 @@ def _inspect_document(doc: "pymupdf.Document", report: dict) -> None:
         issues.append(f"{report['embedded_files']} fichier(s) joint(s) incorporé(s).")
 
 
+def _inspect_page(doc: "pymupdf.Document", index: int, report: dict, fonts: set,
+                  deep: bool) -> None:
+    """Ajoute au rapport ce que contient cette page. Échoue si elle est illisible."""
+    if not is_page(doc, index):
+        raise ValueError("page absente du fichier")
+    page = doc[index]
+    fonts.update(font[0] for font in page.get_fonts()
+                 if font[0] > 0 and font[1] != "n/a")
+    report["thumbnails"] += doc.xref_get_key(page.xref, "Thumb")[0] != "null"
+    report["fields"] += sum(1 for _ in page.widgets())
+    report["text_pages"] += bool(page.get_text().strip())
+    report["images"] += len(page.get_images(full=True))
+    report["links"] += len(page.get_links())
+    if deep:
+        page.get_pixmap(matrix=pymupdf.Matrix(0.1, 0.1), alpha=False)
+
+
 def _inspect_pages(doc: "pymupdf.Document", report: dict, deep: bool,
                    progress: Callable[[str], None]) -> None:
     fonts = set()
@@ -127,18 +144,7 @@ def _inspect_pages(doc: "pymupdf.Document", report: dict, deep: bool,
         if deep or index % 25 == 0:
             progress(f"contrôle de la page {index + 1}/{doc.page_count}")
         try:
-            if not is_page(doc, index):
-                raise ValueError("page absente du fichier")
-            page = doc[index]
-            fonts.update(font[0] for font in page.get_fonts()
-                         if font[0] > 0 and font[1] != "n/a")
-            report["thumbnails"] += doc.xref_get_key(page.xref, "Thumb")[0] != "null"
-            report["fields"] += sum(1 for _ in page.widgets())
-            report["text_pages"] += bool(page.get_text().strip())
-            report["images"] += len(page.get_images(full=True))
-            report["links"] += len(page.get_links())
-            if deep:
-                page.get_pixmap(matrix=pymupdf.Matrix(0.1, 0.1), alpha=False)
+            _inspect_page(doc, index, report, fonts, deep)
         except Exception:                    # le rapport dit quelle page
             report["broken_pages"].append(index + 1)
     report["fonts"] = len(fonts)

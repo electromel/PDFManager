@@ -23,7 +23,11 @@ Ce que chaque version a changé : [CHANGELOG.md](CHANGELOG.md).
   bibliothèque et affiché aussitôt dans la visionneuse. Fonctionne aussi en
   déposant un PDF sur `PDFManager.exe`, ou en ligne de commande :
   `PDFManager.exe "C:\chemin\document.pdf"`.
-- **Vignettes** de la première page de chaque document.
+- **Reprise de la dernière liste** : au démarrage, un bouton propose de retrouver
+  les documents que vous aviez réunis la fois précédente. La fenêtre reprend sa
+  place et sa taille.
+- **Vignettes** de la première page de chaque document. La mention « sans texte »
+  signale ceux qui sont à passer à l'OCR.
 - **Sélection multiple numérotée** : un `1` apparaît sur le premier document
   sélectionné, puis `2`, `3`… ; recliquer sur un document le désélectionne et
   renumérote automatiquement les suivants.
@@ -44,8 +48,9 @@ Ce que chaque version a changé : [CHANGELOG.md](CHANGELOG.md).
 - **Recherche plein texte** dans les documents sélectionnés, ou dans toute la
   liste si rien n'est sélectionné. Majuscules, accents, traits d'union et retours
   à la ligne ne comptent pas. Les résultats donnent chaque page avec le passage
-  trouvé ; un double-clic y mène, et la fenêtre reste ouverte pour passer à la
-  suivante. Un document ouvert est cherché tel qu'il est à l'écran.
+  trouvé ; un double-clic ouvre le document sur ce passage, surligné, et la fenêtre
+  reste ouverte pour passer au suivant. Un document ouvert est cherché tel qu'il est
+  à l'écran.
 
 Avant de traiter, d'imprimer ou de fermer un document modifié dans un onglet,
 l'application propose de l'enregistrer. Le mot de passe d'un document protégé
@@ -54,6 +59,14 @@ est demandé au besoin, et la protection est conservée.
 ### Visionneuse (double-clic sur un document)
 
 - **Pages en continu** (par défaut) ou en **vignettes**.
+- **Annuler et rétablir** toute modification, des pages, des annotations ou de
+  l'OCR : boutons ↶ ↷, ou `Ctrl+Z` et `Ctrl+Y`. Enregistrer n'empêche pas de revenir
+  en arrière tant que le document reste ouvert.
+- **Recherche dans le document** : `Ctrl+F` ouvre une barre en bas. Les passages sont
+  surlignés au fil de la saisie ; `Entrée` ou `F3` mène au suivant, `Maj` au
+  précédent, `Échap` ferme la barre.
+- **Numéro de page** en bas à droite : cliquez dessus ou faites `Ctrl+G`, tapez un
+  numéro, puis `Entrée`.
 - **Zoom** : boutons ➖ ➕, ou **`Ctrl`+molette**, qui agrandit autour de la souris.
   Le passage lu reste à l'écran. **« Ajuster »** donne aux pages la largeur de la
   fenêtre.
@@ -144,29 +157,34 @@ d'outils (mode continu) : ils s'excluent mutuellement et se quittent par
   - Le document est enregistré **entier** (signets, liens, pièces jointes,
     propriétés, mot de passe et restrictions) et **toujours compressé**.
   - Si le fichier est verrouillé par un autre programme, un message le dit et
-    le travail reste à l'écran.
+    le travail reste à l'écran. S'il a été **modifié par un autre programme** depuis
+    son ouverture, l'application prévient avant de le remplacer.
   - Un document **signé électroniquement** perdrait la validité de sa signature :
     l'application prévient et propose d'enregistrer une copie.
 
 ### Raccourcis clavier
 
-`Ctrl+P` et `Ctrl+A` agissent sur le volet où l'on travaille : la liste des
-documents, ou le document ouvert.
+Les mêmes touches agissent sur le volet où l'on travaille : la liste des documents,
+ou le document ouvert.
 
 | Touches | Liste des documents | Document ouvert |
 |---|---|---|
 | `Ctrl+P` | Imprimer la sélection | Imprimer le document |
 | `Ctrl+A` | Tout sélectionner / désélectionner | Sélectionner toutes les pages |
+| `Ctrl+F` | Rechercher dans les documents | Rechercher dans le document |
+| `F3`, `Maj+F3` | | Passage suivant, précédent |
+| `Ctrl+Z`, `Ctrl+Y` | | Annuler, rétablir |
+| `Ctrl+G` | | Aller à une page |
 | `Suppr` | Retirer ou mettre à la corbeille | Supprimer l'annotation reprise, sinon les pages sélectionnées |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | | Copier / couper / coller des pages, ou copier le texte sélectionné |
 | Flèches, `Début`, `Fin` | Passer d'un document à l'autre | Faire défiler |
 | `Espace`, `Entrée`, `F2` | Sélectionner, ouvrir, renommer | |
 | `Ctrl`+molette, `Ctrl+plus`, `Ctrl+moins`, `Ctrl+0` | | Zoomer, ajuster à la largeur |
-| `Échap` | | Lever la sélection, puis quitter l'outil |
+| `Échap` | | Lever la sélection, puis quitter l'outil, puis fermer la recherche |
 
-Partout : `F1` ouvre « À propos », `Ctrl+O` ajoute des PDF, `Ctrl+F` va à la recherche, `Ctrl+S` et
-`Ctrl+Maj+S` enregistrent le document affiché, `Ctrl+W` ferme son onglet et
-`Ctrl+Tab` passe au suivant, `Ctrl+Maj+Tab` au précédent.
+Partout : `F1` ouvre « À propos », `Ctrl+O` ajoute des PDF, `Ctrl+S` et `Ctrl+Maj+S`
+enregistrent le document affiché, `Ctrl+W` ferme son onglet, `Ctrl+Tab` passe au
+suivant et `Ctrl+Maj+Tab` au précédent.
 
 ### Impression
 
@@ -288,9 +306,11 @@ Elle n'écrit que dans vos dossiers, à votre demande, et dans
 - `journal.log` : erreurs et plantages, avec des noms de fichiers mais jamais le
   contenu des documents (deux fichiers de 500 Ko au plus). Le bouton
   **« À propos »** (`F1`) l'ouvre ;
+- `memoire.json` : place de la fenêtre, et chemins des documents de la dernière liste ;
 - `tessdata` : modèles de langue téléchargés.
 
-Supprimer ce dossier ne fait rien perdre.
+Vous pouvez supprimer ce dossier : l'application repart comme au premier démarrage,
+et aucun document n'est touché.
 
 ---
 
@@ -377,8 +397,8 @@ menu **« Ouvrir avec »** de Windows dès qu'on le lui a désigné une fois.
 4. Cochez éventuellement *Toujours utiliser cette application* pour en faire le
    lecteur PDF par défaut.
 
-> Chaque « Ouvrir avec » démarre une nouvelle instance de l'application ; évitez
-> d'éditer et d'enregistrer le même document depuis deux fenêtres à la fois.
+Si PDF Manager est déjà ouvert, le document s'ajoute à sa fenêtre, dans un nouvel
+onglet. Pour une seconde fenêtre, indépendante, relancez l'application sans document.
 
 ---
 
@@ -404,6 +424,7 @@ PDFManager/
    ├─ selftest.py        Autotest de l'exécutable
    ├─ core\              Documents, sans aucune fenêtre
    │  ├─ document.py     Ouvrir et enregistrer un document en mémoire
+   │  ├─ history.py      États successifs d'un document : annuler, rétablir
    │  ├─ files.py        Écriture sûre et noms des fichiers de l'utilisateur
    │  ├─ pages.py        Tourner, déplacer, supprimer, copier, découper, fusionner
    │  ├─ annotations.py  Textes, tracés et surlignages posés sur une page
@@ -416,6 +437,8 @@ PDFManager/
    │  ├─ ocr_layer.py    Texte invisible posé sur ces pages
    │  ├─ languages.py    Langues : détection, modèles et téléchargement
    │  ├─ jobs.py         Traitements longs, dans un processus séparé
+   │  ├─ instance.py     Une seule fenêtre pour les documents de l'explorateur
+   │  ├─ memory.py       Dernière liste et place de la fenêtre
    │  └─ log.py          Journal des erreurs et des plantages
    └─ ui\                Fenêtres
       ├─ theme.py        Couleurs et feuille de style
@@ -430,11 +453,15 @@ PDFManager/
       │  ├─ gallery.py   Vignettes des documents et sélection numérotée
       │  ├─ tabs.py      Onglets, travail non enregistré
       │  ├─ batch.py     OCR, optimisation, fusion, impression et recherche
+      │  ├─ file_actions.py  Retirer, mettre à la corbeille, renommer
+      │  ├─ inbox.py     Documents reçus de l'explorateur
       │  └─ dialogs.py   Résultats de recherche, options et rapport d'optimisation
       └─ viewer\         Un document ouvert
          ├─ window.py    Onglet : enregistrement, zoom, raccourcis
-         ├─ session.py   Document en cours de modification
+         ├─ session.py   Document en cours de modification, annuler et rétablir
          ├─ toolbar.py   Barre d'outils
+         ├─ find_bar.py  Recherche dans le document
+         ├─ page_box.py  Numéro de la page affichée
          ├─ continuous.py     Pages en continu, gestes de souris
          ├─ thumbnails.py     Vignettes des pages
          ├─ page_actions.py   Tourner, déplacer, couper, coller, découper

@@ -46,7 +46,7 @@ class LayerTest(FileCase):
         page = self.page(*(line(text, bottom=100 + 30 * i)
                            for i, text in enumerate(texts)))
         self.assertEqual(page.get_text().splitlines(), texts)
-        self.assertEqual(text_layer.find(page.get_text(), "coeur")[0], 1)
+        self.assertEqual(len(text_layer.locate(page, "coeur")), 1)
 
     def test_right_to_left(self):
         """Le premier mot lu est à droite de la ligne."""

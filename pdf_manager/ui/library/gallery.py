@@ -16,9 +16,10 @@ import pymupdf
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ...core import ocr
 from ...core.log import logger
 from .. import rendering, theme
 from ..flowlayout import FlowLayout
@@ -113,6 +114,7 @@ class PdfCard(QFrame):
                     pages = f"{doc.page_count} page(s)"
                     picture = rendering.thumbnail(doc[0], THUMB,
                                                   self.devicePixelRatioF())
+                    pages += " · sans texte" * ocr.lacks_text(doc)
         except Exception as error:           # l'utilisateur lit « illisible »
             logger.info("%s illisible : %s", self.path, error)
         self.thumb.setPixmap(picture)
@@ -140,6 +142,7 @@ class Gallery(QScrollArea):
     selectionChanged = Signal()
     opened = Signal(str)                     # double-clic sur un document
     menuRequested = Signal(str, object)      # chemin, position à l'écran
+    lastListWanted = Signal()
 
     def __init__(self):
         super().__init__()
@@ -151,15 +154,37 @@ class Gallery(QScrollArea):
         self.setWidgetResizable(True)
         self.setWidget(content)
         self.setAccessibleName("Documents")
-        self._hint = QLabel("Glissez-déposez des fichiers PDF ici\n"
-                            "ou utilisez « Ajouter des PDF »", content)
-        self._hint.setAlignment(Qt.AlignCenter)
-        self._hint.setStyleSheet(f"color:{theme.INK_FAINT};")
+        self._welcome = QWidget(content)     # tant que la liste est vide
+        column = QVBoxLayout(self._welcome)
+        column.setSpacing(18)
+        column.setAlignment(Qt.AlignCenter)
+        hint = QLabel("Glissez-déposez des fichiers PDF ici\n"
+                      "ou ajoutez-les avec Ctrl+O")
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet(f"color:{theme.INK_FAINT};")
+        self._last_list = QPushButton()
+        self._last_list.clicked.connect(self.lastListWanted)
+        column.addWidget(hint)
+        column.addWidget(self._last_list, alignment=Qt.AlignCenter)
+        self.offer(0)
         self._timer = QTimer(self, singleShot=True, interval=0)
         self._timer.timeout.connect(self._load_next)
 
     def paths(self) -> List[str]:
         return list(self._cards)
+
+    def offer(self, count: int):
+        """Propose, tant que la liste est vide, de reprendre la précédente, si elle
+        contenait des documents."""
+        self._last_list.setText(f"Reprendre la dernière liste ({count} document"
+                                + "s" * (count > 1) + ")")
+        self._last_list.setVisible(count > 0)
+
+    def column_width(self) -> int:
+        """Largeur à laquelle une colonne de documents tient tout juste."""
+        margins = self._flow.contentsMargins()
+        return (margins.left() + CARD + margins.right() + 2 * self.frameWidth()
+                + self.verticalScrollBar().sizeHint().width())
 
     # -------------------------------------------------------- documents --
     def add(self, paths: Iterable[str]) -> int:
@@ -183,7 +208,7 @@ class Gallery(QScrollArea):
         card.deleteLater()
         if card in self._to_load:
             self._to_load.remove(card)
-        self._hint.setVisible(not self._cards)
+        self._welcome.setVisible(not self._cards)
         self.select(kept for kept in self.selection if kept != path)
 
     def rename(self, old: str, new: str):
@@ -208,7 +233,7 @@ class Gallery(QScrollArea):
         for card in self._cards.values():
             self._flow.removeWidget(card)
             self._flow.addWidget(card)
-        self._hint.setVisible(not self._cards)
+        self._welcome.setVisible(not self._cards)
 
     def _load_next(self):
         """Dessine une vignette puis rend la main : ajouter beaucoup de documents
@@ -291,4 +316,4 @@ class Gallery(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._hint.setGeometry(0, 0, self.widget().width(), 300)
+        self._welcome.setGeometry(0, 0, self.widget().width(), 300)

@@ -13,7 +13,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QMessageBox
 
 from pdf_manager import main, selftest
-from pdf_manager.core import ocr
+from pdf_manager.core import instance, log, ocr
 from pdf_manager.ui import theme
 
 
@@ -66,6 +66,24 @@ class ThemeTest(QtCase):
         self.assertGreaterEqual(len(names), 3)
         for name in names:
             self.assertFalse(QPixmap(name).isNull(), name)
+
+
+class SecondLaunchTest(FileCase):
+    def test_document_goes_to_the_first_application(self):
+        """« Ouvrir avec », alors qu'une fenêtre est déjà ouverte."""
+        with mock.patch.dict(os.environ, LOCALAPPDATA=self.dir):
+            self.assertTrue(instance.claim())
+            self.addCleanup(instance.release)
+            second = subprocess.Popen(
+                [sys.executable, os.path.join(ROOT, "run.py"), "contrat.pdf"],
+                cwd=self.dir)
+            self.addCleanup(second.wait)
+            paths = []
+            while not paths and second.poll() is None:
+                paths = instance.take()
+            self.assertEqual(paths, [self.path("contrat.pdf")])
+            self.assertEqual(second.wait(timeout=20), 0)
+            self.assertFalse(os.path.exists(log.path()))     # aucune fenêtre ouverte
 
 
 class LayersTest(unittest.TestCase):

@@ -215,6 +215,12 @@ class Batch(QObject):
                          f"Échec de la fusion :\n{result['error']}")
             return []
         self._publish(outcome.results)
+        if self._keep_originals(out_path, items):
+            return []
+        return [path for path in paths if path != out_path]
+
+    def _keep_originals(self, out_path: str, items: List[dict]) -> bool:
+        """Rend compte de la fusion, et demande que faire des documents d'origine."""
         text = f"« {os.path.basename(out_path)} » réunit {len(items)} documents."
         if any(item["password"] for item in items):
             text += ("\n\nIl n'est pas protégé par un mot de passe, contrairement à "
@@ -224,8 +230,7 @@ class Batch(QObject):
             text + "\n\nQue faire des documents d'origine ?",
             "Les garder", "Les mettre à la corbeille",
             icon=QMessageBox.Information, cancel="")
-        return [path for path in paths if path != out_path
-                ] if choice == "Les mettre à la corbeille" else []
+        return choice != "Les mettre à la corbeille"
 
     # -------------------------------------------------------- impression --
     def print(self, paths: List[str]):

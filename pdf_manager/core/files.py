@@ -11,6 +11,7 @@ laisse donc toujours un fichier complet, l'ancien ou le nouveau.
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import re
 import sys
@@ -78,6 +79,16 @@ def write_bytes(path: str, data: bytes) -> None:
         replace(tmp, path)
     finally:
         discard(tmp)
+
+
+def digest(path: str) -> bytes:
+    """Empreinte du contenu d'un fichier : deux contenus différents n'ont jamais la
+    même. Vide si le fichier est illisible."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.blake2b(f.read()).digest()
+    except OSError:
+        return b""
 
 
 # --------------------------------------------------------------------------- #

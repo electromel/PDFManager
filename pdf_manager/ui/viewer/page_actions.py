@@ -190,18 +190,9 @@ class PageActions(QObject):
             dialogs.inform(self._window, "Découpe impossible",
                            "La découpe créerait un document vide.")
             return
-        outputs = [files.with_suffix(self._session.path, suffix)
-                   for suffix in ("_partie1", "_partie2")]
-        existing = [os.path.basename(path) for path in outputs if os.path.exists(path)]
-        if existing:
-            choice = dialogs.choose(
-                self._window, "Fichiers existants",
-                "Ces fichiers existent déjà :\n\n" + "\n".join(existing),
-                "Garder les deux versions", "Remplacer")
-            if choice is None:
-                return
-            if choice != "Remplacer":
-                outputs = [files.free_name(path) for path in outputs]
+        outputs = self._ask_part_names()
+        if not outputs:
+            return
         try:
             parts = pages.split(self._session.doc, cut, self._session.password)
             for path, data in zip(outputs, parts):
@@ -215,6 +206,22 @@ class PageActions(QObject):
             self._window, "Découpe terminée",
             "Deux documents ont été créés à côté de l'original :\n\n"
             + "\n".join(os.path.basename(path) for path in outputs))
+
+    def _ask_part_names(self) -> List[str]:
+        """Les deux fichiers à écrire. Aucun si l'utilisateur renonce, parce qu'ils
+        existent déjà."""
+        outputs = [files.with_suffix(self._session.path, suffix)
+                   for suffix in ("_partie1", "_partie2")]
+        existing = [os.path.basename(path) for path in outputs if os.path.exists(path)]
+        if not existing:
+            return outputs
+        choice = dialogs.choose(
+            self._window, "Fichiers existants",
+            "Ces fichiers existent déjà :\n\n" + "\n".join(existing),
+            "Garder les deux versions", "Remplacer")
+        if choice == "Garder les deux versions":
+            return [files.free_name(path) for path in outputs]
+        return outputs if choice else []
 
     # -------------------------------------------------------- imprimer --
     # On imprime le document tel qu'il est à l'écran, pas celui du disque.

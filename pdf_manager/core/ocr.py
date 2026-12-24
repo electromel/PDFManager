@@ -72,6 +72,13 @@ def _is_unread(page: "pymupdf.Page") -> bool:
         span["type"] == 3 for span in page.get_texttrace())
 
 
+def lacks_text(doc: "pymupdf.Document") -> bool:
+    """Le document est-il à passer à l'OCR ? D'après trois pages, au début, au milieu
+    et à la fin : tout lire serait long, et une couverture n'est souvent qu'une image."""
+    return all(_is_unread(doc[number])
+               for number in {0, doc.page_count // 2, doc.page_count - 1})
+
+
 def _photograph(page: "pymupdf.Page", angle: int) -> Tuple[bytes, "pymupdf.Matrix"]:
     """Image de la page tournée de cet angle, et comment revenir de ses pixels à la
     page affichée. Les mots déjà présents y sont effacés : ils seraient doublés."""
@@ -207,6 +214,18 @@ def _delivered_models(report: Callable[[float, str], None], download: bool
     return folder, codes
 
 
+def _write_down(doc: "pymupdf.Document", readings: Iterable[_Reading], total: int,
+                report: Callable[[float, str], None]) -> int:
+    """Pose sur chaque page le texte qui y a été lu. Renvoie le nombre de mots."""
+    layer, words = Layer(doc), 0
+    for done, reading in enumerate(readings, 1):
+        words += sum(len(line.words) for line in reading.lines)
+        report(done / total, f"{done} page(s) lue(s) sur {total}…")
+        if reading.lines:
+            layer.add(doc[reading.page], reading.lines)
+    return words
+
+
 def recognise(doc: "pymupdf.Document",
               progress: Optional[Callable[[float, str], None]] = None,
               download: bool = True) -> dict:
@@ -219,13 +238,12 @@ def recognise(doc: "pymupdf.Document",
     if not is_available():
         raise RuntimeError(MISSING_ENGINE)
     report = progress or (lambda _done, _message: None)
-    result = {"pages": 0, "words": 0, "language": "", "missing": ""}
     pages = [page.number for page in doc if _is_unread(page)]
+    result = {"pages": len(pages), "words": 0, "language": "", "missing": ""}
     if not pages:
         return result
     report(0.0, "Détection de la langue…")
     folder, codes = _delivered_models(report, download)
-    layer = Layer(doc)
     with ThreadPoolExecutor(_ENGINES) as pool:
         reader = _Reader(doc, pool, folder, codes)
         sample = list(reader.read(pages[:_SAMPLE]))
@@ -238,13 +256,8 @@ def recognise(doc: "pymupdf.Document",
                 reader, sample = _Reader(doc, pool, folder, [found, codes[0]]), []
             else:
                 result["missing"] = result["language"]
-        for reading in chain(sample, reader.read(pages[len(sample):])):
-            result["pages"] += 1
-            result["words"] += sum(len(line.words) for line in reading.lines)
-            report(result["pages"] / len(pages),
-                   f"{result['pages']} page(s) lue(s) sur {len(pages)}…")
-            if reading.lines:
-                layer.add(doc[reading.page], reading.lines)
+        readings = chain(sample, reader.read(pages[len(sample):]))
+        result["words"] = _write_down(doc, readings, len(pages), report)
     return result
 
 

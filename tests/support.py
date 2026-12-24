@@ -415,7 +415,9 @@ class QtCase(FileCase):
         """Appuie sur une touche, là où se trouve le focus."""
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        QTest.keyClick(self.app.focusWidget(), key, *(modifiers or [Qt.NoModifier]))
+        focus = self.app.focusWidget()       # absent, QTest arrêterait le processus
+        self.assertIsNotNone(focus, "rien n'a le focus : activer d'abord la fenêtre")
+        QTest.keyClick(focus, key, *(modifiers or [Qt.NoModifier]))
         self.settle()
 
     def wait_until(self, condition, seconds: float = 30.0, what: str = ""):
@@ -447,6 +449,7 @@ class QtCase(FileCase):
         """Fenêtre principale, avec ces documents dans la bibliothèque."""
         from pdf_manager.ui.library import LibraryWindow
         window = LibraryWindow()
+        window.resize(1280, 800)             # quel que soit l'écran simulé
         self._windows.append(window)
         window.show()
         if paths:

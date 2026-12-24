@@ -1,5 +1,19 @@
 # Versions
 
+## 1.7.0 (24.12.2026)
+
+- Annuler et rétablir (`Ctrl+Z`, `Ctrl+Y`) : pages, annotations et OCR, même après un
+  enregistrement.
+- Recherche dans le document ouvert (`Ctrl+F`), passages surlignés, `F3` pour le
+  suivant ; les résultats de la recherche dans la liste s'ouvrent de la même façon.
+- Numéro de la page affichée ; `Ctrl+G` mène à une autre.
+- « Ouvrir avec » ajoute le document à la fenêtre déjà ouverte.
+- La fenêtre retrouve sa place, et propose de reprendre la dernière liste.
+- Barre d'outils plus serrée et liste d'une colonne : tous les boutons sont visibles
+  dans une fenêtre de 1500 points de large.
+- La liste signale les documents sans texte, à passer à l'OCR.
+- Avertissement avant d'écraser un fichier qu'un autre programme a modifié.
+
 ## 1.6.0 (24.12.2026)
 
 - « À propos » (`F1`) : version, confidentialité, composants embarqués, accès au

@@ -2,7 +2,7 @@
 window.py
 =========
 Fenêtre principale : la liste des documents à gauche, ceux qui sont ouverts à
-droite, et les actions sur les fichiers.
+droite, et la barre d'outils.
 """
 
 from __future__ import annotations
@@ -10,21 +10,23 @@ from __future__ import annotations
 import os
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QFile, QSize, Qt
+from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QSplitter,
-    QToolBar,
+    QApplication, QFileDialog, QLineEdit, QMainWindow, QSplitter, QStyle, QToolBar,
 )
 
 from ... import BUILD_DATE, __version__
-from ...core import files
+from ...core import files, memory
 from .. import dialogs, icons, tasks
 from ..viewer import ViewerWindow
 from .batch import Batch
 from .dialogs import SearchResultsDialog, show_about
+from .file_actions import FileActions
 from .gallery import Gallery
 from .tabs import ViewerTabs
+
+_LARGEST = QSize(1600, 1000)             # au premier démarrage
 
 
 class LibraryWindow(QMainWindow):
@@ -32,32 +34,51 @@ class LibraryWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"PDF Manager — v{__version__}"
                             + (f" — build du {BUILD_DATE}" if BUILD_DATE else ""))
-        self.resize(1280, 800)
         self.setAcceptDrops(True)
+        self._memory = memory.load()         # ce qu'a laissé la fois précédente
+        self._composed = False              # liste composée par l'utilisateur
         self.gallery = Gallery()
         self.tabs = ViewerTabs()             # caché tant que rien n'est ouvert
         self._splitter = QSplitter(Qt.Horizontal)
         self._splitter.setChildrenCollapsible(False)
         for index, side in enumerate((self.gallery, self.tabs)):
             self._splitter.addWidget(side)
-            self._splitter.setStretchFactor(index, 1)
+            self._splitter.setStretchFactor(index, index)    # au document d'abord
         self.setCentralWidget(self._splitter)
+        self._list_width = self._memory.get("list_width")    # choisie, ou None
+        self._take_place()
         self.batch = Batch(self, self.tabs)
+        self.file_actions = FileActions(self, self.gallery, self.tabs)
         self._build_toolbar()
         self._connect()
         self._add_shortcuts()
+        self.gallery.offer(len(self._memory.get("documents", ())))
         self.statusBar().showMessage("Prêt")
+
+    def _take_place(self):
+        """Presque tout l'écran, sans excès sur les plus grands."""
+        area = self.screen().availableGeometry()
+        size = (area.size() * 0.9).boundedTo(_LARGEST)
+        self.setGeometry(QStyle.alignedRect(Qt.LeftToRight, Qt.AlignCenter, size, area))
+
+    def restore_place(self):
+        """Reprend la place et la taille de la fois précédente."""
+        self.restoreGeometry(QByteArray.fromBase64(
+            self._memory.get("geometry", "").encode()))
 
     def _connect(self):
         self.gallery.selectionChanged.connect(self._show_selection)
         self.gallery.opened.connect(self.open_document)
         self.gallery.menuRequested.connect(self._show_menu)
+        self.gallery.lastListWanted.connect(self._resume_list)
+        self._splitter.splitterMoved.connect(self._keep_list_width)
         self.tabs.activeChanged.connect(self.gallery.set_active)
         self.tabs.fileWritten.connect(self._show_file)
         self.tabs.emptied.connect(self._return_to_list)
         self.batch.fileWritten.connect(self._show_file)
         self.batch.finished.connect(lambda: self.gallery.select([]))
-        self.batch.message.connect(self.statusBar().showMessage)
+        for actions in (self.batch, self.file_actions):
+            actions.message.connect(self.statusBar().showMessage)
 
     def _add_shortcuts(self):
         """Raccourcis de toute la fenêtre. Ceux des pages sont dans la visionneuse."""
@@ -73,11 +94,12 @@ class LibraryWindow(QMainWindow):
                   lambda: self._act(self.print, ViewerWindow.print))
         QShortcut(QKeySequence.SelectAll, self,
                   lambda: self._act(self.gallery.toggle_all, ViewerWindow.select_all))
+        QShortcut(QKeySequence.Find, self,
+                  lambda: self._act(self._focus_search, ViewerWindow.find))
         # Sur la liste.
         QShortcut(QKeySequence.Open, self, self.add_dialog)
-        QShortcut(QKeySequence.Find, self, self._focus_search)
-        for key, slot in ((QKeySequence.Delete, self._remove),
-                          (QKeySequence("F2"), self._rename_only)):
+        for key, slot in ((QKeySequence.Delete, self.file_actions.remove),
+                          (QKeySequence("F2"), self.file_actions.rename)):
             shortcut = QShortcut(key, self.gallery)
             # Passé au constructeur, ce réglage serait ignoré par PySide.
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
@@ -155,7 +177,22 @@ class LibraryWindow(QMainWindow):
     def add_dialog(self):
         paths, _filter = QFileDialog.getOpenFileNames(
             self, "Ajouter des PDF", "", "Fichiers PDF (*.pdf)")
+        self._compose(paths)
+
+    def _compose(self, paths: List[str]):
+        """L'utilisateur compose sa liste : elle sera proposée la fois suivante."""
+        self._composed = True
         self.add_paths(paths)
+
+    def _resume_list(self):
+        """Reprend la liste de la fois précédente, sans les fichiers disparus."""
+        listed = self._memory["documents"]
+        self._compose(listed)
+        gone = len(listed) - len(self.gallery.paths())
+        if gone:
+            self.gallery.offer(0)
+            self.statusBar().showMessage(
+                f"{gone} document(s) introuvable(s) : déplacés, renommés ou supprimés")
 
     def add_paths(self, paths: List[str]):
         """Ajoute des PDF à la liste ; tout autre fichier est ignoré."""
@@ -171,7 +208,7 @@ class LibraryWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        self.add_paths([url.toLocalFile() for url in event.mimeData().urls()])
+        self._compose([url.toLocalFile() for url in event.mimeData().urls()])
 
     def _show_file(self, path: str):
         """Un fichier vient d'être écrit : sa vignette suit, ou il entre dans la
@@ -192,19 +229,24 @@ class LibraryWindow(QMainWindow):
             if path in listed:
                 self.open_document(path)
 
-    def open_document(self, path: str, page: Optional[int] = None):
-        """Affiche un document, à cette page s'il y en a une demandée."""
+    def open_document(self, path: str, page: Optional[int] = None, query: str = ""):
+        """Affiche un document, à cette page s'il y en a une demandée, avec les
+        passages où se trouve ce texte."""
         if not self.tabs.open(path):
             return
         if self.tabs.isHidden():
             self.tabs.show()
-            # La visionneuse prend les deux tiers : sa barre d'outils est fournie.
-            width = self._splitter.width()
-            self._splitter.setSizes([width // 3, width - width // 3])
+            width = self._list_width or self.gallery.column_width()
+            self._splitter.setSizes([width, self._splitter.width() - width])
         panel = self.tabs.currentWidget()
-        if page is not None:
+        if query:
+            panel.find(query, page)
+        elif page is not None:
             panel.show_page(page)
         panel.focus_pages()
+
+    def _keep_list_width(self, position: int, _handle: int):
+        self._list_width = position
 
     def open_selected(self):
         if len(self.gallery.selection) == 1:
@@ -244,11 +286,11 @@ class LibraryWindow(QMainWindow):
 
     def merge(self):
         self._with_selection(
-            "Fusion", lambda paths: self._recycle(self.batch.merge(paths)),
+            "Fusion", lambda paths: self.file_actions.recycle(self.batch.merge(paths)),
             "Sélectionnez au moins DEUX documents (dans l'ordre voulu) à fusionner.", 2)
 
     def remove(self):
-        self._with_selection("Aucune sélection", self._remove)
+        self._with_selection("Aucune sélection", self.file_actions.remove)
 
     def search(self):
         """Cherche dans la sélection, ou dans toute la liste."""
@@ -257,7 +299,8 @@ class LibraryWindow(QMainWindow):
         results = self.batch.search(paths, query) if query and paths else None
         if results is not None:
             dialog = SearchResultsDialog(results, query, self)
-            dialog.opened.connect(self.open_document)
+            dialog.opened.connect(
+                lambda path, page: self.open_document(path, page, query))
             dialog.show()
 
     def _show_menu(self, path: str, position):
@@ -269,87 +312,15 @@ class LibraryWindow(QMainWindow):
         several = f" ({len(chosen)} documents)" if len(chosen) > 1 else ""
         dialogs.popup(self, position, [
             ("Ouvrir", "eye", lambda: self.open_document(path)),
-            ("Renommer…", "edit", lambda: self._rename(path)),
+            ("Renommer…", "edit", lambda: self.file_actions.rename([path])),
             None,
             (f"OCR…{several}", "ocr", lambda: self.batch.recognise(chosen)),
             (f"Optimiser…{several}", "optimize", lambda: self.batch.optimise(chosen)),
             (f"Imprimer…{several}", "printer", lambda: self.batch.print(chosen)),
             (f"Fusionner…{several}", "merge", self.merge if several else None),
             None,
-            (f"Supprimer…{several}", "trash", lambda: self._remove(chosen))])
-
-    # ------------------------------------------ retirer, jeter, renommer --
-    def _remove(self, paths: List[str]):
-        if not paths:
-            return
-        names = "\n".join(os.path.basename(path) for path in paths[:10])
-        if len(paths) > 10:
-            names += f"\n… et {len(paths) - 10} autres"
-        choice = dialogs.choose(
-            self, "Retirer des documents", f"{names}\n\nQue souhaitez-vous faire ?",
-            "Retirer de la liste", "Mettre à la corbeille")
-        if choice == "Retirer de la liste":
-            for path in paths:
-                if self.tabs.close_path(path):       # sinon : travail à garder
-                    self.gallery.remove(path)
-        elif choice == "Mettre à la corbeille":
-            self._recycle(paths)
-
-    def _recycle(self, paths: List[str]):
-        """Met des fichiers à la corbeille de Windows. Un fichier qui n'a pas pu y
-        aller reste dans la liste."""
-        stuck = []
-        for path in paths:
-            if not self.tabs.close_path(path):
-                continue
-            if QFile.moveToTrash(path) or not os.path.exists(path):
-                self.gallery.remove(path)
-            else:
-                stuck.append(os.path.basename(path))
-        if stuck:
-            dialogs.warn(
-                self, "Suppression incomplète",
-                "Ces fichiers n'ont pas pu être mis à la corbeille (ouverts dans un "
-                "autre programme, ou sur un disque sans corbeille). Ils restent en "
-                "place :\n\n" + "\n".join(stuck))
-
-    def _rename_only(self, paths: List[str]):
-        if len(paths) == 1:
-            self._rename(paths[0])
-
-    def _rename(self, path: str):
-        name = os.path.basename(path)
-        stem, extension = os.path.splitext(name)
-        new_name, accepted = QInputDialog.getText(
-            self, "Renommer", "Nouveau nom du fichier :", text=stem)
-        new_name = new_name.strip()
-        if not accepted or not new_name:
-            return
-        if not new_name.lower().endswith(".pdf"):
-            new_name += extension
-        if new_name == name:
-            return
-        problem = files.name_problem(new_name)
-        new_path = os.path.join(os.path.dirname(path), new_name)
-        # Un simple changement de casse désigne le même fichier pour Windows.
-        if not problem and os.path.exists(new_path) \
-                and os.path.normcase(new_path) != os.path.normcase(path):
-            problem = "Un fichier de ce nom existe déjà."
-        if problem:
-            dialogs.warn(self, "Renommer", problem)
-            return
-        try:
-            os.rename(path, new_path)
-        except OSError as error:
-            dialogs.fail(self, "Renommer",
-                         f"« {name} » n'a pas pu être renommé. Il est peut-être ouvert "
-                         "dans un autre programme.", error)
-            return
-        panel = self.tabs.find(path)
-        if panel:                            # l'onglet suit, travail compris
-            panel.session.relocate(new_path)
-        self.gallery.rename(path, new_path)
-        self.statusBar().showMessage(f"Renommé : {new_name}")
+            (f"Supprimer…{several}", "trash",
+             lambda: self.file_actions.remove(chosen))])
 
     # ----------------------------------------------------------- quitter --
     def closeEvent(self, event):
@@ -361,4 +332,14 @@ class LibraryWindow(QMainWindow):
         self.gallery.stop_loading()
         for panel in self.tabs.panels():
             panel.close()
+        self._remember()
         super().closeEvent(event)
+
+    def _remember(self):
+        """Retient, pour la prochaine fois, la fenêtre et la liste composée."""
+        kept = {"geometry": self.saveGeometry().toBase64().data().decode()}
+        if self._list_width:
+            kept["list_width"] = self._list_width
+        if self._composed and self.gallery.paths():
+            kept["documents"] = self.gallery.paths()
+        memory.save(**kept)

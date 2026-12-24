@@ -1,6 +1,7 @@
 """Bibliothèque : liste, sélection, fichiers, recherche, fusion, lots, onglets."""
 
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -11,15 +12,15 @@ from support import (
     make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QToolButton, QTreeWidget
+from PySide6.QtWidgets import QDialog, QToolButton, QTreeWidget
 
 from pdf_manager import __version__
-from pdf_manager.core import annotations, document, files, log
+from pdf_manager.core import annotations, document, files, instance, log
 from pdf_manager.ui import printing
-from pdf_manager.ui.library import LibraryWindow
+from pdf_manager.ui.library import Inbox, LibraryWindow
 from pdf_manager.ui.library.dialogs import SearchResultsDialog
 from pdf_manager.ui.viewer import ViewerWindow
 
@@ -82,6 +83,14 @@ class ListTest(LibraryCase):
         self.drop(self.b)
         self.assertEqual(self.names(), ["a.pdf", "b.pdf"])
 
+    def test_documents_without_text(self):
+        """Ceux qui sont à passer à l'OCR se voient dans la liste."""
+        self.open_library(make_scan(self.path("scan.pdf"), ("un", "deux")), self.a)
+        self.wait_until(lambda: not self.window.gallery._to_load)
+        self.assertEqual([self.card(self.path(name)).pages_label.text()
+                          for name in ("scan.pdf", "a.pdf")],
+                         ["2 page(s) · sans texte", "1 page(s)"])
+
     def test_thumbnails(self):
         locked = make_encrypted(self.path("c.pdf"))
         with open(self.path("d.pdf"), "wb") as f:
@@ -139,10 +148,10 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.viewer(self.a, self.window)
         self.dialogs.answers[REMOVE] = "Annuler"
-        self.window._remove([self.a])
+        self.window.file_actions.remove([self.a])
         self.assertTrue(os.path.isfile(self.a))
         self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
-        self.window._remove([self.a])
+        self.window.file_actions.remove([self.a])
         self.assertEqual(self.recycled, ["a.pdf"])
         self.assertEqual((self.names(), self.window.tabs.count()), (["b.pdf"], 0))
 
@@ -150,7 +159,7 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.edit(self.a)
         self.dialogs.answers = {REMOVE: "Mettre à la corbeille", UNSAVED: "Annuler"}
-        self.window._remove([self.a, self.b])
+        self.window.file_actions.remove([self.a, self.b])
         self.assertEqual(self.recycled, ["b.pdf"])
         self.assertEqual((self.names(), self.window.tabs.count()), (["a.pdf"], 1))
 
@@ -158,7 +167,7 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
         with open(self.a, "rb"):
-            self.window._remove([self.a, self.b])
+            self.window.file_actions.remove([self.a, self.b])
         self.assertEqual(self.dialogs.last()[1], "Suppression incomplète")
         self.assertIn("a.pdf", self.dialogs.last()[2])
         self.assertEqual((self.names(), self.files()), (["a.pdf"], ["a.pdf"]))
@@ -354,8 +363,9 @@ class SearchTest(LibraryCase):
             self.settle()
             panel = self.window.tabs.currentWidget()
             self.assertEqual(panel.session.path, self.b)
-            self.assertEqual(panel.continuous.verticalScrollBar().value(),
-                             panel.continuous.page_views[page].y())
+            self.assertEqual(panel.finder.edit.text(), "bravo")
+            self.assertEqual(panel.finder.status.text(), f"{page + 1} sur 2")
+            self.assertEqual(panel.continuous.current_page, page)
         self.assertTrue(dialog.isVisible())
 
     def test_cancelled(self):
@@ -656,6 +666,131 @@ class PrintTest(LibraryCase):
         with mock.patch.object(printing, "printers_available", lambda: False):
             self.window.print()
         self.assertEqual(self.dialogs.last()[1], "Aucune imprimante")
+
+
+class NextTimeTest(LibraryCase):
+    """Ce qu'une fenêtre laisse à la suivante."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict(os.environ, LOCALAPPDATA=self.path("poste"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def reopen(self):
+        """Ferme la fenêtre, puis relance l'application."""
+        self.window.close()
+        self.window = self.library()
+        self.window.restore_place()
+        self.settle()
+
+    def compose(self, *paths):
+        self.dialogs.open_paths = paths
+        self.window.add_dialog()
+
+    def offer(self):
+        """Bouton proposant de reprendre la liste, s'il est visible."""
+        button = self.window.gallery._last_list
+        return button if button.isVisible() else None
+
+    def test_last_list(self):
+        self.window = self.library()
+        self.assertIsNone(self.offer())
+        self.compose(self.a, self.b)
+        self.reopen()
+        self.assertEqual(self.names(), [])
+        self.assertEqual(self.offer().text(), "Reprendre la dernière liste (2 documents)")
+        self.offer().click()
+        self.assertEqual(self.names(), ["a.pdf", "b.pdf"])
+        self.assertIsNone(self.offer())
+        self.reopen()                        # reprise, elle reste la dernière
+        self.assertIn("2 documents", self.offer().text())
+
+    def test_documents_opened_in_passing(self):
+        """Ouvrir un document depuis l'explorateur ne remplace pas une liste."""
+        self.window = self.library()
+        self.drop(self.a, self.b)
+        self.reopen()
+        self.viewer(self.a, self.window)
+        self.reopen()
+        self.assertIn("2 documents", self.offer().text())
+
+    def test_missing_documents(self):
+        self.window = self.library()
+        self.compose(self.a, self.b)
+        self.reopen()
+        os.remove(self.a)
+        self.offer().click()
+        self.assertEqual(self.names(), ["b.pdf"])
+        self.assertIn("1 document(s) introuvable(s)",
+                      self.window.statusBar().currentMessage())
+        self.reopen()
+        self.assertIn("(1 document)", self.offer().text())
+        os.remove(self.b)
+        self.offer().click()
+        self.assertEqual((self.names(), self.offer()), ([], None))
+
+    def test_window(self):
+        self.window = self.library()
+        self.window.setGeometry(40, 50, 700, 500)
+        self.reopen()
+        self.assertEqual(self.window.geometry().getRect(), (40, 50, 700, 500))
+
+    def test_width_of_the_list(self):
+        """Une colonne au départ, puis la largeur choisie."""
+        self.window = self.library()
+        self.viewer(self.a, self.window)
+        gallery = self.window.gallery
+        self.assertEqual(gallery.width(), gallery.column_width())
+        card = self.card(self.a)
+        self.assertGreaterEqual(gallery.viewport().width(), card.x() + card.width())
+        handle = self.window._splitter.handle(1)
+        QTest.mousePress(handle, Qt.LeftButton, pos=QPoint(1, 50))
+        QTest.mouseMove(handle, QPoint(101, 50))
+        QTest.mouseRelease(handle, Qt.LeftButton, pos=QPoint(101, 50))
+        wider = gallery.width()
+        self.assertGreater(wider, gallery.column_width() + 90)
+        self.window.tabs.close_current()
+        self.viewer(self.a, self.window)
+        self.assertEqual(gallery.width(), wider)
+        self.reopen()
+        self.viewer(self.a, self.window)
+        self.assertEqual(self.window.gallery.width(), wider)
+
+
+class InboxTest(LibraryCase):
+    """Documents ouverts depuis l'explorateur, l'application étant déjà lancée."""
+
+    def setUp(self):
+        super().setUp()
+        self.window = self.library()
+        Inbox(self.window)
+
+    def hand_over(self, *paths) -> threading.Thread:
+        launch = threading.Thread(target=instance.hand_over, args=(list(paths),))
+        launch.start()
+        self.addCleanup(launch.join)
+        return launch
+
+    def test_opened_here(self):
+        self.window.showMinimized()
+        launch = self.hand_over(self.a, self.b)
+        self.wait_until(lambda: self.window.tabs.count() == 2, seconds=5)
+        self.wait_until(lambda: not launch.is_alive(), seconds=5)
+        self.assertFalse(self.window.isMinimized())
+        self.assertEqual(self.names(), ["a.pdf", "b.pdf"])
+
+    def test_after_the_current_dialog(self):
+        """La demande est prise tout de suite, et exécutée après la réponse."""
+        dialog = QDialog(self.window)
+        dialog.setModal(True)
+        dialog.show()
+        launch = self.hand_over(self.a)
+        self.wait_until(lambda: not launch.is_alive(), seconds=5)
+        self.settle(400)
+        self.assertEqual(self.window.tabs.count(), 0)
+        dialog.close()
+        self.wait_until(lambda: self.window.tabs.count() == 1, seconds=5)
 
 
 class TabsTest(LibraryCase):
