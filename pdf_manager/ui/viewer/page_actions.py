@@ -95,8 +95,10 @@ class PageActions(QObject):
             self.message.emit(f"{len(moved)} page(s) déplacée(s).")
 
     def rotate(self, angle: int):
+        chosen = self._view.selected()
         targets, scope = self.targets()
         self._session.edit(lambda doc: pages.rotate(doc, targets, angle))
+        self._view.select(chosen)            # pour tourner encore les mêmes
         self.message.emit(f"Rotation {angle}° appliquée ({scope}).")
 
     def delete(self):
@@ -243,9 +245,8 @@ class PageActions(QObject):
         count = len(self._view.selected())
         what = f"les {count} pages sélectionnées" if count > 1 else "cette page"
         dialogs.popup(self._window, position, [
-            ("Pivoter 90° horaire", "rotate-cw", lambda: self._rotate_one(page, 90)),
-            ("Pivoter 90° anti-horaire", "rotate-ccw",
-             lambda: self._rotate_one(page, 270)),
+            ("Pivoter 90° horaire", "rotate-cw", lambda: self.rotate(90)),
+            ("Pivoter 90° anti-horaire", "rotate-ccw", lambda: self.rotate(270)),
             None,
             (f"Copier {what}", "copy", self.copy),
             (f"Couper {what}", "scissors", self.cut),
@@ -256,15 +257,8 @@ class PageActions(QObject):
             None,
             (f"Imprimer {what}", "printer", self.print_selection),
             None,
-            ("Supprimer cette page", "trash", lambda: self._delete_one(page)),
+            (f"Supprimer {what}", "trash", self.delete),
             None,
             ("✂  Découper AVANT cette page", "", lambda: self.split(page)),
             ("✂  Découper APRÈS cette page", "", lambda: self.split(page + 1)),
         ])
-
-    def _rotate_one(self, page: int, angle: int):
-        self._session.edit(lambda doc: pages.rotate(doc, [page], angle))
-
-    def _delete_one(self, page: int):
-        self._view.select([page])
-        self.delete()

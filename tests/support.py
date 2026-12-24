@@ -423,6 +423,13 @@ class QtCase(FileCase):
         from PySide6.QtTest import QTest
         QTest.qWait(ms)
 
+    def press(self, key, *modifiers):
+        """Appuie sur une touche, là où se trouve le focus."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        QTest.keyClick(self.app.focusWidget(), key, *(modifiers or [Qt.NoModifier]))
+        self.settle()
+
     def wait_until(self, condition, seconds: float = 30.0, what: str = ""):
         end = time.monotonic() + seconds
         while not condition():

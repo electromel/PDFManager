@@ -5,7 +5,6 @@ from unittest import mock
 
 import pymupdf
 
-import support
 from support import PASSWORD, QtCase, make_encrypted, make_pdf
 
 from PySide6.QtCore import QMarginsF
@@ -54,7 +53,6 @@ class PrintingTest(QtCase):
         _sheet, image = self.printed()[0]
         self.assertGreater(image.height, image.width)
 
-    @support.known_defect("U2")
     def test_image_is_centred_whatever_the_margins(self):
         for margin in (4.2, 10, 15):
             with self.subTest(margin=margin):

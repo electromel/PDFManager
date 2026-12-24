@@ -35,11 +35,16 @@ def _install_excepthook() -> None:
 
 
 def configure(app) -> None:
-    """Nom, icône et thème de l'application."""
+    """Nom, icône, langue et thème de l'application."""
+    from PySide6.QtCore import QLibraryInfo, QTranslator
     from PySide6.QtGui import QIcon
 
     from .ui import theme
     app.setApplicationName("PDF Manager")
+    # Boutons et menus que Qt fournit : « Annuler », « Copier »…
+    translator = QTranslator(app)
+    if translator.load("qtbase_fr", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(translator)
     app.setWindowIcon(QIcon(os.path.join(files.app_folder(), "assets", "app_icon.ico")))
     theme.apply(app)
 

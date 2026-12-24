@@ -114,7 +114,10 @@ def _paint(printer: QPrinter, pages: Sequence[Page], rotate: bool = True,
         return 0
 
     dpi = min(printer.resolution() or MAX_DPI, MAX_DPI)
-    target = printer.pageLayout().paintRectPixels(printer.resolution())
+    # L'origine du dessin est déjà le coin de la zone imprimable : seule compte
+    # ici sa taille.
+    target = QRect(QPoint(0, 0), printer.pageLayout().paintRectPixels(
+        printer.resolution()).size())
     grayscale = printer.colorMode() == QPrinter.GrayScale
     done = 0
     try:

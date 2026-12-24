@@ -8,17 +8,19 @@ droite, et les actions sur les fichiers.
 from __future__ import annotations
 
 import os
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 from PySide6.QtCore import QFile, QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFileDialog, QInputDialog, QLineEdit, QMainWindow, QSplitter, QToolBar,
+    QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QSplitter,
+    QToolBar,
 )
 
 from ... import BUILD_DATE, __version__
-from ...core import files, text_layer
+from ...core import files
 from .. import dialogs, icons, tasks
+from ..viewer import ViewerWindow
 from .batch import Batch
 from .dialogs import SearchResultsDialog
 from .gallery import Gallery
@@ -43,6 +45,7 @@ class LibraryWindow(QMainWindow):
         self.batch = Batch(self, self.tabs)
         self._build_toolbar()
         self._connect()
+        self._add_shortcuts()
         self.statusBar().showMessage("Prêt")
 
     def _connect(self):
@@ -55,49 +58,89 @@ class LibraryWindow(QMainWindow):
         self.batch.fileWritten.connect(self._show_file)
         self.batch.finished.connect(lambda: self.gallery.select([]))
         self.batch.message.connect(self.statusBar().showMessage)
-        # Enregistrer agit sur le document affiché, où que soit le focus.
+
+    def _add_shortcuts(self):
+        """Raccourcis de toute la fenêtre. Ceux des pages sont dans la visionneuse."""
+        # Sur le document affiché, où que soit le focus.
         QShortcut(QKeySequence.Save, self, self.tabs.save)
         QShortcut(QKeySequence("Ctrl+Shift+S"), self, self.tabs.save_as)
+        QShortcut(QKeySequence.Close, self, self.tabs.close_current)
+        QShortcut(QKeySequence.NextChild, self, lambda: self.tabs.step(1))
+        QShortcut(QKeySequence.PreviousChild, self, lambda: self.tabs.step(-1))
+        # Sur le volet où se trouve le focus : la liste, ou le document.
+        QShortcut(QKeySequence.Print, self,
+                  lambda: self._act(self.print, ViewerWindow.print))
+        QShortcut(QKeySequence.SelectAll, self,
+                  lambda: self._act(self.gallery.toggle_all, ViewerWindow.select_all))
+        # Sur la liste.
+        QShortcut(QKeySequence.Open, self, self.add_dialog)
+        QShortcut(QKeySequence.Find, self, self._focus_search)
+        for key, slot in ((QKeySequence.Delete, self._remove),
+                          (QKeySequence("F2"), self._rename_only)):
+            shortcut = QShortcut(key, self.gallery)
+            # Passé au constructeur, ce réglage serait ignoré par PySide.
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda slot=slot: slot(self.gallery.targets()))
+
+    def _act(self, on_list: Callable, on_document: Callable):
+        panel, focus = self.tabs.currentWidget(), QApplication.focusWidget()
+        if panel and focus and self.tabs.isAncestorOf(focus):
+            on_document(panel)
+        else:
+            on_list()
+
+    def _focus_search(self):
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+
+    def createPopupMenu(self):
+        """Pas de menu proposant de masquer la barre d'outils : rien ne permettrait
+        de la faire revenir."""
 
     # -------------------------------------------------- barre d'outils --
     def _build_toolbar(self):
         bar = QToolBar("Actions")
         bar.setMovable(False)
-        bar.setIconSize(QSize(28, 28))
+        bar.setIconSize(QSize(icons.SIZE, icons.SIZE))
         bar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(bar)
 
-        def add(icon: str, label: str, tip: str, slot: Callable, key=None) -> QAction:
-            action = QAction(icons.icon(icon), label, self)
+        def add(icon: str, name: str, tip: str, slot: Callable, shown=False) -> QAction:
+            """Bouton. Son nom n'est écrit que si `shown` ; les lecteurs d'écran
+            l'annoncent toujours."""
+            action = QAction(icons.icon(icon), name, self)
             action.setToolTip(tip)
             action.triggered.connect(lambda: slot())     # sans l'état « coché »
-            if key is not None:
-                action.setShortcut(key)
             bar.addAction(action)
+            bar.widgetForAction(action).setToolButtonStyle(
+                Qt.ToolButtonTextBesideIcon if shown else Qt.ToolButtonIconOnly)
             return action
 
-        add("file-plus", "", "Ajouter des PDF", self.add_dialog)
+        add("file-plus", "Ajouter", "Ajouter des PDF  (Ctrl+O)", self.add_dialog)
         bar.addSeparator()
-        add("merge", "Fusion", "Fusionner la sélection", self.merge)
-        add("ocr", "OCR", "OCR sur la sélection", self.recognise)
+        add("merge", "Fusion", "Fusionner la sélection", self.merge, shown=True)
+        add("ocr", "OCR", "OCR sur la sélection", self.recognise, shown=True)
         add("optimize", "Optimiser",
-            "Contrôler, réparer, nettoyer et compresser la sélection", self.optimise)
-        add("printer", "", "Imprimer la sélection  (Ctrl+P)", self.print,
-            QKeySequence.Print)
+            "Contrôler, réparer, nettoyer et compresser la sélection", self.optimise,
+            shown=True)
+        add("printer", "Imprimer", "Imprimer la sélection  (Ctrl+P)", self.print)
         add("eye", "Ouvrir", "Ouvrir le document sélectionné dans le volet de droite",
-            self.open_selected)
+            self.open_selected, shown=True)
         bar.addSeparator()
         self.select_all_action = add(
             "check", "Tout sélectionner", "Tout sélectionner / désélectionner  (Ctrl+A)",
-            self.gallery.toggle_all, QKeySequence.SelectAll)
-        add("trash", "", "Retirer de la liste ou mettre à la corbeille", self.remove)
+            self.gallery.toggle_all, shown=True)
+        add("trash", "Retirer", "Retirer de la liste ou mettre à la corbeille  (Suppr)",
+            self.remove)
         bar.addSeparator()
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Rechercher dans la sélection…")
+        self.search_edit.setPlaceholderText("Rechercher dans les documents…")
+        self.search_edit.setToolTip("Dans la sélection, ou dans toute la liste si rien "
+                                    "n'est sélectionné  (Ctrl+F)")
         self.search_edit.setMaximumWidth(240)
         self.search_edit.returnPressed.connect(self.search)
         bar.addWidget(self.search_edit)
-        add("search", "", "Rechercher", self.search)
+        add("search", "Rechercher", "Rechercher", self.search)
 
     def _show_selection(self):
         self.select_all_action.setText(
@@ -145,12 +188,19 @@ class LibraryWindow(QMainWindow):
             if path in listed:
                 self.open_document(path)
 
-    def open_document(self, path: str):
-        if self.tabs.open(path) and self.tabs.isHidden():
+    def open_document(self, path: str, page: Optional[int] = None):
+        """Affiche un document, à cette page s'il y en a une demandée."""
+        if not self.tabs.open(path):
+            return
+        if self.tabs.isHidden():
             self.tabs.show()
             # La visionneuse prend les deux tiers : sa barre d'outils est fournie.
             width = self._splitter.width()
             self._splitter.setSizes([width // 3, width - width // 3])
+        panel = self.tabs.currentWidget()
+        if page is not None:
+            panel.show_page(page)
+        panel.focus_pages()
 
     def open_selected(self):
         if len(self.gallery.selection) == 1:
@@ -165,6 +215,7 @@ class LibraryWindow(QMainWindow):
         if path in self.gallery.paths():
             self.gallery.select([path])
             self.gallery.reveal(path)
+        self.gallery.setFocus()
 
     # ---------------------------------------------- agir sur la sélection --
     def _with_selection(self, title: str, action: Callable[[List[str]], None],
@@ -196,34 +247,37 @@ class LibraryWindow(QMainWindow):
         self._with_selection("Aucune sélection", self._remove)
 
     def search(self):
+        """Cherche dans la sélection, ou dans toute la liste."""
         query = self.search_edit.text().strip()
-        if query:
-            self._with_selection("Aucune sélection",
-                                 lambda paths: self._search_in(paths, query),
-                                 "Sélectionnez d'abord les documents où chercher.")
-
-    def _search_in(self, paths: List[str], query: str):
-        dialog = SearchResultsDialog(
-            [{"path": path, **text_layer.search_file(path, query)} for path in paths],
-            query, self)
-        dialog.opened.connect(self.open_document)
-        dialog.exec()
+        paths = self.gallery.selection or self.gallery.paths()
+        results = self.batch.search(paths, query) if query and paths else None
+        if results is not None:
+            dialog = SearchResultsDialog(results, query, self)
+            dialog.opened.connect(self.open_document)
+            dialog.show()
 
     def _show_menu(self, path: str, position):
-        """Menu d'un document ; il agit sur lui, sélectionné ou non."""
-        several = len(self.gallery.selection) > 1
+        """Menu d'un document. S'il fait partie de la sélection, les traitements
+        portent sur elle."""
+        chosen = list(self.gallery.selection)
+        if path not in chosen:
+            chosen = [path]
+        several = f" ({len(chosen)} documents)" if len(chosen) > 1 else ""
         dialogs.popup(self, position, [
             ("Ouvrir", "eye", lambda: self.open_document(path)),
-            ("Renommer", "edit", lambda: self._rename(path)),
-            ("OCR", "ocr", lambda: self.batch.recognise([path])),
-            ("Optimiser…", "optimize", lambda: self.batch.optimise([path])),
-            ("Imprimer…", "printer", lambda: self.batch.print([path])),
-            ("Fusionner la sélection", "merge", self.merge if several else None),
+            ("Renommer…", "edit", lambda: self._rename(path)),
             None,
-            ("Supprimer", "trash", lambda: self._remove([path]))])
+            (f"OCR…{several}", "ocr", lambda: self.batch.recognise(chosen)),
+            (f"Optimiser…{several}", "optimize", lambda: self.batch.optimise(chosen)),
+            (f"Imprimer…{several}", "printer", lambda: self.batch.print(chosen)),
+            (f"Fusionner…{several}", "merge", self.merge if several else None),
+            None,
+            (f"Supprimer…{several}", "trash", lambda: self._remove(chosen))])
 
     # ------------------------------------------ retirer, jeter, renommer --
     def _remove(self, paths: List[str]):
+        if not paths:
+            return
         names = "\n".join(os.path.basename(path) for path in paths[:10])
         if len(paths) > 10:
             names += f"\n… et {len(paths) - 10} autres"
@@ -254,6 +308,10 @@ class LibraryWindow(QMainWindow):
                 "Ces fichiers n'ont pas pu être mis à la corbeille (ouverts dans un "
                 "autre programme, ou sur un disque sans corbeille). Ils restent en "
                 "place :\n\n" + "\n".join(stuck))
+
+    def _rename_only(self, paths: List[str]):
+        if len(paths) == 1:
+            self._rename(paths[0])
 
     def _rename(self, path: str):
         name = os.path.basename(path)

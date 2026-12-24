@@ -19,7 +19,7 @@ from typing import Iterable, List, Optional
 
 import pymupdf
 
-from . import coords, text_layer
+from . import coords
 
 SUBJECT_HIGHLIGHT = "PDFM:highlight"
 SUBJECT_DRAW = "PDFM:draw"
@@ -152,16 +152,12 @@ def highlight_stroke(doc: "pymupdf.Document", index: int, points,
                    width=width, wash=True)
 
 
-def highlight_selection(doc: "pymupdf.Document", index: int, start, stop,
-                        color=YELLOW) -> int:
-    """Surligne le texte sélectionné entre deux points. Renvoie le nombre de
-    lignes."""
+def highlight_lines(doc: "pymupdf.Document", index: int, rects, color=YELLOW) -> int:
+    """Surligne ces zones de texte, une par ligne. Renvoie leur nombre."""
     page = doc[index]
-    quads = text_layer.selection_quads(page, coords.to_pdf(page, start),
-                                       coords.to_pdf(page, stop))
+    quads = [coords.rect_to_pdf(page, rect).quad for rect in rects]
     if quads:
-        _finish(page.add_highlight_annot([pymupdf.Rect(q).quad for q in quads]),
-                SUBJECT_HIGHLIGHT, color)
+        _finish(page.add_highlight_annot(quads), SUBJECT_HIGHLIGHT, color)
     return len(quads)
 
 

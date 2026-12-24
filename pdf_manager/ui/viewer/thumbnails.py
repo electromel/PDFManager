@@ -7,10 +7,11 @@ l'autre est affichée.
 
 from __future__ import annotations
 
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Set
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPixmap
+import pymupdf
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication, QListView, QListWidget, QListWidgetItem,
 )
@@ -31,12 +32,13 @@ class ThumbnailView(QListWidget):
     pagesDropped = Signal(list, int)         # pages, position de dépôt
     gapClicked = Signal(int)
     menuRequested = Signal(int, object)      # page, position à l'écran
+    zoomRequested = Signal(float, object)    # crans de molette, point visé
 
     def __init__(self, session: Session):
         super().__init__()
         self._session = session
         self.zoom = 1.0
-        self._to_draw: List[int] = []
+        self._drawn: Set[int] = set()                # vignettes à jour
         self._drop_point: Optional[int] = None       # pendant un glisser
         self._insert_point: Optional[int] = None     # point de collage
         self._empty_press = None                     # clic hors d'une vignette
@@ -54,47 +56,104 @@ class ThumbnailView(QListWidget):
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._ask_menu)
         self._timer = QTimer(self, singleShot=True, interval=0)
-        self._timer.timeout.connect(self._draw_some)
+        self._timer.timeout.connect(self._draw_visible)
+        # Sans argument : la position reçue deviendrait le délai du minuteur.
+        self.verticalScrollBar().valueChanged.connect(lambda: self._timer.start())
         session.pagesChanged.connect(self.rebuild)
-        session.pageChanged.connect(self._draw)
+        session.pageChanged.connect(self._redraw)
         self.rebuild()
 
-    # ------------------------------------------------------- vignettes --
-    def set_zoom(self, zoom: float):
+    # ------------------------------------------------------------- zoom --
+    def set_zoom(self, zoom: float, _spot=None):
+        """Change la taille des vignettes ; la sélection est gardée."""
+        centre = self._central_page()
         self.zoom = zoom
-        self.rebuild()
+        self._lay_out(centre)
+
+    def fit_zoom(self) -> float:
+        return 1.0
 
     def _size(self) -> int:
         return int(THUMB * self.zoom)
 
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            self.zoomRequested.emit(event.angleDelta().y() / 120, None)
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    # ------------------------------------------------------- vignettes --
     def rebuild(self):
-        """Refait la liste, dessinée ensuite par petits lots : un document de
-        plusieurs centaines de pages n'immobilise pas la fenêtre."""
-        size = self._size()
-        blank = QPixmap(size, size)
-        blank.fill(Qt.transparent)
-        self.setIconSize(QSize(size, size))
+        """Refait la liste, sans quitter l'endroit affiché."""
+        centre = self._central_page()
         self.clear()
         for number in range(1, self._session.doc.page_count + 1):
-            item = QListWidgetItem(QIcon(blank), f"Page {number}")
+            item = QListWidgetItem(f"Page {number}")
             item.setTextAlignment(Qt.AlignHCenter)
             self.addItem(item)
-        self._to_draw = list(range(self.count()))
+        self._lay_out(centre)
+
+    def _central_page(self) -> Optional[int]:
+        """Page au centre de la vue. None en haut de la liste : on y reste."""
+        if self.verticalScrollBar().value():
+            return self._insertion_at(self.viewport().rect().center())
+        return None
+
+    def _lay_out(self, centre: Optional[int]):
+        """Réserve à chaque vignette sa place, à la taille actuelle. Elle n'est
+        dessinée qu'en approchant de l'écran."""
+        self.setIconSize(QSize(self._size(), self._size()))
+        for page in self._session.doc:
+            self._clear(page)
+        if centre is not None:
+            self.scrollToItem(self.item(min(centre, self.count() - 1)),
+                              QListWidget.PositionAtCenter)
         self._timer.start()
 
-    def _draw_some(self):
-        if self._session.doc.is_closed:
+    def _clear(self, page: "pymupdf.Page"):
+        self._drawn.discard(page.number)
+        self.item(page.number).setIcon(rendering.placeholder(
+            page, self._size(), self.devicePixelRatioF()))
+
+    def _draw_visible(self):
+        """Dessine quelques vignettes proches de l'écran, puis rend la main : la
+        fenêtre reste disponible. Les vignettes éloignées sont libérées."""
+        doc = self._session.doc
+        if doc.is_closed or not self.isVisible():
             return
-        batch, self._to_draw = self._to_draw[:_BATCH], self._to_draw[_BATCH:]
-        for index in batch:
-            self._draw(index)
-        if self._to_draw:
+        area = self.viewport().rect()
+        area.adjust(0, -area.height(), 0, area.height())
+        near = {index for index in range(self.count())
+                if self.visualItemRect(self.item(index)).intersects(area)}
+        for index in self._drawn - near:
+            self._clear(doc[index])
+        missing = sorted(near - self._drawn)
+        for index in missing[:_BATCH]:
+            self._drawn.add(index)
+            pixmap = rendering.thumbnail(doc[index], self._size(),
+                                         self.devicePixelRatioF())
+            if not pixmap.isNull():
+                self.item(index).setIcon(QIcon(pixmap))
+        if len(missing) > _BATCH:
             self._timer.start()
 
-    def _draw(self, index: int):
-        pixmap = rendering.thumbnail(self._session.doc[index], self._size())
-        if not pixmap.isNull():
-            self.item(index).setIcon(QIcon(pixmap))
+    def _redraw(self, index: int):
+        self._drawn.discard(index)
+        self._timer.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._timer.start()
+
+    def event(self, event):
+        if event.type() == QEvent.DevicePixelRatioChange:    # autre écran
+            self._lay_out(self._central_page())
+        return super().event(event)
 
     # ------------------------------------------------------- sélection --
     def selected(self) -> List[int]:
@@ -169,8 +228,10 @@ class ThumbnailView(QListWidget):
         indices = self.selected()
         if not indices:
             return
+        picture = rendering.thumbnail(self._session.doc[indices[0]], 110,
+                                      self.devicePixelRatioF())
         try:
-            page_drag.start(self, indices, self.item(indices[0]).icon().pixmap(110, 110))
+            page_drag.start(self, indices, picture)
         finally:
             self._set_drop_point(None)
             # Qt a mis la liste en état de glisser avant d'appeler startDrag ;

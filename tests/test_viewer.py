@@ -6,20 +6,23 @@ from unittest import mock
 
 import pymupdf
 
-import support
 from support import (
     PASSWORD, QtCase, add_field, added_texts, describe, make_damaged,
     make_encrypted, make_pdf, make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QDropEvent
+from PySide6.QtCore import QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import QDropEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QListWidget
 
 from pdf_manager.core import annotations, ocr
+from pdf_manager.ui import icons, rendering
+from pdf_manager.ui.library.gallery import THUMB as CARD_THUMB
 from pdf_manager.ui.viewer import page_drag, tools
+from pdf_manager.ui.viewer.continuous import PAGE_WIDTH
 from pdf_manager.ui.viewer.dialogs import select_combo
+from pdf_manager.ui.viewer.thumbnails import THUMB
 from pdf_manager.ui.viewer.window import THUMBNAILS, ZOOM_MIN
 
 
@@ -164,7 +167,6 @@ class PagesTest(ViewerCase):
         self.assertTrue(self.modified())
         self.assertEqual(self.window.tabs.tabText(0), "a.pdf*")
 
-    @support.known_defect("U3")
     def test_selection_survives_rotation(self):
         self.select(1)
         self.panel.page_actions.rotate(90)
@@ -232,7 +234,6 @@ class PagesTest(ViewerCase):
         self.thumbnail_menu("Supprimer", 0)
         self.assertEqual(self.orders(), ["Page 2", "Page 3", "Page 4"])
 
-    @support.known_defect("U3")
     def test_thumbnail_menu_rotates_whole_selection(self):
         self.panel.show_mode(THUMBNAILS)
         self.settle()
@@ -297,14 +298,148 @@ class PagesTest(ViewerCase):
         self.panel.page_actions.split(0)
         self.assertEqual(self.dialogs.last()[1], "Découpe impossible")
 
-    def test_zoom(self):
+
+class ViewsCase(ViewerCase):
+    PAGES = 60
+
+    def setUp(self):
+        super().setUp()
+        self.panel = self.open(make_pdf(self.path("a.pdf"), self.PAGES))
+        self.pages, self.thumbs = self.panel.continuous, self.panel.thumbnails
+        self.bar = self.pages.verticalScrollBar()
+
+    def show_thumbnails(self):
+        self.panel.show_mode(THUMBNAILS)
+        self.wait_until(lambda: self.thumbs._drawn and not self.thumbs._timer.isActive(),
+                        seconds=2)
+
+
+class ViewsTest(ViewsCase):
+    """Zoom et défilement des deux vues."""
+
+    def wheel(self, view, spot, steps):
+        """Molette, touche Ctrl enfoncée."""
+        QApplication.sendEvent(view.viewport(), QWheelEvent(
+            QPointF(spot), QPointF(view.mapToGlobal(spot)), QPoint(),
+            QPoint(0, 120 * steps), Qt.NoButton, Qt.ControlModifier,
+            Qt.NoScrollPhase, False))
+        self.settle()
+
+    def under(self, spot, page):
+        """Point de la page sous cette position de la vue."""
+        view = self.label(page)
+        return view.to_page(view.mapFrom(self.pages.viewport(), spot))
+
+    def test_buttons(self):
         width = self.label().pixmap().width()
         self.panel.zoom_in()
         self.settle()
         self.assertGreater(self.label().pixmap().width(), width)
         for _ in range(20):
             self.panel.zoom_out()
-        self.assertEqual(self.panel.continuous.zoom, ZOOM_MIN)
+        self.assertEqual(self.pages.zoom, ZOOM_MIN)
+
+    def test_wheel_zooms_around_the_mouse(self):
+        self.bar.setValue(self.label(3).y() + 200)
+        spot = QPoint(300, 250)
+        before = self.under(spot, 3)
+        for steps, zoom in ((2, 1.5625), (-1, 1.25), (-3, 0.64)):
+            self.wheel(self.pages, spot, steps)
+            self.assertAlmostEqual(self.pages.zoom, zoom)
+            after = self.under(spot, 3)
+            self.assertAlmostEqual(after.y, before.y, delta=3)
+            if zoom > 1:                     # sinon la page, étroite, est centrée
+                self.assertAlmostEqual(after.x, before.x, delta=3)
+
+    def test_fit_to_width(self):
+        """Les pages occupent la largeur, et la lecture reprend au même endroit."""
+        for page in (0, 5):
+            self.bar.setValue(self.label(page).y() if page else 0)
+            for width in (1500, 1100):
+                self.window.resize(width, 800)
+                self.panel.zoom_fit()
+                self.settle()
+                room = self.pages.viewport().width()
+                self.assertEqual(self.pages.horizontalScrollBar().maximum(), 0)
+                self.assertGreater(self.label(page).width(), room - 30)
+                self.assertAlmostEqual(
+                    self.bar.value(), self.label(page).y() if page else 0, delta=2)
+
+    def test_first_and_last_page(self):
+        self.pages.setFocus()
+        self.press(Qt.Key_End)
+        self.assertEqual(self.bar.value(), self.bar.maximum())
+        self.press(Qt.Key_Home)
+        self.assertEqual(self.bar.value(), 0)
+
+    def test_only_nearby_thumbnails_are_drawn(self):
+        self.assertEqual(self.thumbs._drawn, set())      # vue jamais affichée
+        self.show_thumbnails()
+        self.assertIn(0, self.thumbs._drawn)
+        self.assertNotIn(59, self.thumbs._drawn)
+        self.thumbs.scrollToBottom()
+        self.wait_until(lambda: 59 in self.thumbs._drawn, seconds=2)
+        self.assertNotIn(0, self.thumbs._drawn)
+
+    def test_thumbnails_keep_selection_and_place(self):
+        self.show_thumbnails()
+        self.select(30, 31)
+        self.thumbs.scrollToItem(self.thumbs.item(30), QListWidget.PositionAtCenter)
+        for change in (lambda: self.wheel(self.thumbs, QPoint(50, 50), 1),
+                       lambda: self.panel.page_actions.rotate(90)):
+            change()
+            self.settle()
+            self.assertEqual(self.selected(), [30, 31])
+            shown = self.thumbs.visualItemRect(self.thumbs.item(30))
+            self.assertTrue(self.thumbs.viewport().rect().intersects(shown))
+        self.assertEqual(self.thumbs.zoom, 1.25)
+
+
+class DenseScreenTest(ViewsCase):
+    """Écran réglé à 150 % : une image doit avoir une fois et demie plus de pixels."""
+
+    PAGES = 2
+
+    @classmethod
+    def setUpClass(cls):
+        # Lu à la création de l'application : `run.py` donne un processus à chaque
+        # classe.
+        patcher = mock.patch.dict(os.environ, QT_SCALE_FACTOR="1.5")
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
+
+    def setUp(self):
+        super().setUp()
+        if self.window.devicePixelRatioF() != 1.5:
+            self.skipTest("à lancer dans son propre processus")
+
+    def test_images_are_sharp(self):
+        picture = self.label().pixmap()
+        self.assertAlmostEqual(picture.width(), 1.5 * PAGE_WIDTH, delta=2)
+        self.assertAlmostEqual(picture.width() / picture.devicePixelRatio(), PAGE_WIDTH,
+                               delta=2)
+        self.show_thumbnails()
+        self.assertAlmostEqual(self.thumbs.item(0).icon().availableSizes()[0].height(),
+                               1.5 * THUMB, delta=2)
+        card = self.window.gallery._cards[self.path("a.pdf")]
+        self.wait_until(lambda: not card.thumb.pixmap().isNull())
+        self.assertAlmostEqual(card.thumb.pixmap().height(), 1.5 * CARD_THUMB, delta=2)
+        self.assertEqual(icons.icon("printer").availableSizes(), [QSize(33, 33)])
+
+    def test_memory_is_bounded(self):
+        """Très agrandie, une page est dessinée moins finement, à la même taille."""
+        images = []
+
+        def render(*args):
+            images.append(rendering_render(*args))
+            return images[-1]
+        rendering_render = rendering.render
+        self.pages.set_zoom(5)
+        with mock.patch.object(rendering, "render", render):
+            self.settle(100)
+        self.assertLess(images[0].width() * images[0].height(), 25_000_000)
+        self.assertAlmostEqual(images[0].deviceIndependentSize().width(),
+                               5 * PAGE_WIDTH, delta=5)
 
 
 class AnnotationTest(ViewerCase):

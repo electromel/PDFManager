@@ -14,10 +14,13 @@ from support import (
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QCloseEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QTreeWidget
+from PySide6.QtWidgets import QToolButton, QTreeWidget
 
 from pdf_manager.core import annotations, document
 from pdf_manager.ui import printing
+from pdf_manager.ui.library import LibraryWindow
+from pdf_manager.ui.library.dialogs import SearchResultsDialog
+from pdf_manager.ui.viewer import ViewerWindow
 
 REMOVE = "Retirer des documents"
 UNSAVED = "Modifications non enregistrées"
@@ -114,7 +117,6 @@ class ListTest(LibraryCase):
                 action()
                 self.assertEqual(self.dialogs.last()[:2], ("information", title))
 
-
     def test_documents_opened_from_outside(self):
         """« Ouvrir avec » : seuls les PDF qui existent, un onglet chacun."""
         window = self.open_library(self.a)
@@ -204,39 +206,146 @@ class FileActionsTest(LibraryCase):
         self.assertEqual(self.files(), ["b.pdf", "c.pdf"])
 
 
+class KeyboardTest(LibraryCase):
+    """Tout se fait sans la souris, et chaque raccourci agit sur le volet où l'on
+    travaille."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_library()
+        self.window.activateWindow()
+        self.window.gallery.setFocus()
+
+    def test_walk_select_and_open(self):
+        for key in (Qt.Key_Right, Qt.Key_Space, Qt.Key_End, Qt.Key_Space):
+            self.press(key)
+        self.assertEqual(self.badges(), {"a.pdf": "1", "b.pdf": "2"})
+        for key in (Qt.Key_Left, Qt.Key_Space, Qt.Key_Down, Qt.Key_Up, Qt.Key_Home):
+            self.press(key)
+        self.assertEqual(self.badges(), {"b.pdf": "1"})
+        self.assertEqual(self.window.gallery.focused(), self.a)
+        self.press(Qt.Key_Return)
+        self.assertEqual(self.window.tabs.tabText(0), "a.pdf")
+
+    def test_rename_and_remove(self):
+        self.press(Qt.Key_F2)                # rien n'est visé : sans effet
+        self.press(Qt.Key_Delete)
+        self.press(Qt.Key_Right)
+        self.dialogs.inputs = ["c"]
+        self.press(Qt.Key_F2)
+        self.assertEqual(self.names(), ["b.pdf", "c.pdf"])
+        self.choose(self.b)
+        self.dialogs.answers[REMOVE] = "Retirer de la liste"
+        self.press(Qt.Key_Delete)
+        self.assertEqual(self.names(), ["c.pdf"])
+
+    def test_same_keys_in_the_list_and_in_the_document(self):
+        panel = self.viewer(self.b, self.window)
+        with mock.patch.object(ViewerWindow, "print") as document_print, \
+                mock.patch.object(LibraryWindow, "print") as list_print:
+            for key in (Qt.Key_A, Qt.Key_P):
+                self.press(key, Qt.ControlModifier)
+            self.assertEqual((panel.thumbnails.selected(), self.badges()), ([0, 1], {}))
+            self.assertEqual((document_print.call_count, list_print.call_count), (1, 0))
+            self.window.gallery.setFocus()
+            for key in (Qt.Key_A, Qt.Key_P):
+                self.press(key, Qt.ControlModifier)
+            self.assertEqual(self.badges(), {"a.pdf": "1", "b.pdf": "2"})
+            self.assertEqual((document_print.call_count, list_print.call_count), (1, 1))
+
+    def test_tabs(self):
+        for path in (self.a, self.b):
+            self.viewer(path, self.window)
+        self.window.tabs.setCurrentIndex(0)
+        self.assertTrue(self.window.tabs.widget(0).isAncestorOf(self.app.focusWidget()))
+        for start in (self.app.focusWidget(), self.window.gallery):
+            start.setFocus()
+            for shown in (1, 0):
+                self.press(Qt.Key_Tab, Qt.ControlModifier)
+                self.assertEqual(self.window.tabs.currentIndex(), shown)
+        self.press(Qt.Key_Backtab, Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(self.window.tabs.currentIndex(), 1)
+        for left in (1, 0):
+            self.press(Qt.Key_W, Qt.ControlModifier)
+            self.assertEqual(self.window.tabs.count(), left)
+        self.assertIs(self.app.focusWidget(), self.window.gallery)
+        self.press(Qt.Key_F, Qt.ControlModifier)
+        self.assertIs(self.app.focusWidget(), self.window.search_edit)
+
+    def test_screen_readers(self):
+        """Chaque bouton et chaque document portent un nom."""
+        self.viewer(self.a, self.window)
+        for button in self.window.findChildren(QToolButton):
+            if button.objectName() != "qt_toolbar_ext_button" and button.isVisible():
+                self.assertTrue(button.text() or button.accessibleName(),
+                                button.toolTip())
+        self.choose(self.b)
+        self.wait_until(lambda: not self.window.gallery._to_load)
+        self.assertEqual(self.card(self.b).accessibleName(),
+                         "b.pdf, 2 page(s), sélectionné, numéro 1")
+
+
 class SearchTest(LibraryCase):
     def search(self, query):
-        shown = []
-        self.dialogs.forms["SearchResultsDialog"] = lambda dialog: shown.extend(
-            dialog.list.item(i).text() for i in range(dialog.list.count()))
+        """Cherche un texte. Renvoie la fenêtre des résultats."""
         self.window.search_edit.setText(query)
         self.window.search()
-        return shown
+        return (self.window.findChildren(SearchResultsDialog) or [None])[-1]
+
+    def rows(self, query) -> list:
+        """Pour chaque document : son titre, puis ses pages."""
+        tree = self.search(query).tree
+        items = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        return [[item.text(0), *(item.child(i).text(0) for i in range(item.childCount()))]
+                for item in items]
 
     def test_results(self):
-        scan = make_scan(self.path("c.pdf"))
-        self.open_library(self.a, self.b, scan)
-        self.choose(self.a, self.b, scan)
-        found = self.search("CONTRAT")
-        self.assertIn("pages : 1", found[0])
-        self.assertIn("aucune correspondance", found[1])
-        self.assertIn("lancez l'OCR", found[2])
+        self.open_library(self.a, self.b, make_scan(self.path("c.pdf")),
+                          make_encrypted(self.path("d.pdf")))
+        self.assertEqual(self.rows("CONTRAT"), [
+            ["a.pdf  —  1 page(s)", "Page 1 :  Alpha 1 contrat"],
+            ["b.pdf  —  aucune correspondance"],
+            ["c.pdf  —  pas de texte (document scanné ? lancez l'OCR)"],
+            ["d.pdf  —  protégé par un mot de passe : ouvrez-le pour y chercher"]])
 
-    def test_needs_a_query_and_a_selection(self):
+    def test_only_in_the_selection(self):
         self.open_library()
-        self.assertEqual(self.search("  "), [])
+        self.choose(self.b)
+        self.assertEqual(self.rows("bravo"), [
+            ["b.pdf  —  2 page(s)", "Page 1 :  Bravo 1", "Page 2 :  Bravo 2"]])
+
+    def test_open_document_as_it_is_displayed(self):
+        locked = make_encrypted(self.path("c.pdf"))
+        self.open_library(self.a, locked)
+        self.edit(self.a).page_actions.paste()
+        self.dialogs.inputs = [PASSWORD]
+        self.viewer(locked, self.window)
+        self.assertEqual([row[0] for row in self.rows("travail")],
+                         ["a.pdf  —  1 page(s)", "c.pdf  —  aucune correspondance"])
+
+    def test_needs_a_query(self):
+        self.open_library()
+        self.assertIsNone(self.search("  "))
         self.assertEqual(self.dialogs.log, [])
-        self.search("contrat")
-        self.assertEqual(self.dialogs.last()[1], "Aucune sélection")
 
-    def test_double_click_opens_the_document(self):
+    def test_go_from_page_to_page(self):
         self.open_library()
-        self.choose(self.a)
-        self.dialogs.forms["SearchResultsDialog"] = lambda dialog: (
-            dialog.list.itemDoubleClicked.emit(dialog.list.item(0)))
-        self.window.search_edit.setText("contrat")
-        self.window.search()
-        self.assertEqual(self.window.tabs.tabText(0), "a.pdf")
+        dialog = self.search("bravo")
+        found = dialog.tree.topLevelItem(1)
+        for page in (1, 0):
+            dialog.tree.itemActivated.emit(found.child(page), 0)
+            self.settle()
+            panel = self.window.tabs.currentWidget()
+            self.assertEqual(panel.session.path, self.b)
+            self.assertEqual(panel.continuous.verticalScrollBar().value(),
+                             panel.continuous.page_views[page].y())
+        self.assertTrue(dialog.isVisible())
+
+    def test_cancelled(self):
+        slow = make_pdf(self.path("bloque.pdf"))
+        self.open_library(slow)
+        self.during_task(lambda box: box.canceled.emit())
+        self.assertIsNone(self.search("page"))
 
 
 class MergeTest(LibraryCase):

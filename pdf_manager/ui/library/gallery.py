@@ -13,7 +13,7 @@ import os
 from typing import Dict, Iterable, List, Optional
 
 import pymupdf
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame, QLabel, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
@@ -39,6 +39,7 @@ class PdfCard(QFrame):
         self._number: Optional[int] = None   # rang dans la sélection
         self._active = False                 # affiché dans l'onglet courant
         self.setObjectName("PdfCard")
+        self.setFocusPolicy(Qt.ClickFocus)   # au clavier : par les flèches
         self.setFixedWidth(CARD)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.thumb = QLabel("…")
@@ -62,7 +63,7 @@ class PdfCard(QFrame):
         self.badge.setAlignment(Qt.AlignCenter)
         self.badge.setGeometry(12, 12, 36, 36)
         self.badge.setStyleSheet(
-            f"background:{theme.GOLD};color:{theme.SURFACE};border-radius:18px;"
+            f"background:{theme.GOLD};color:{theme.INK};border-radius:18px;"
             f"font-weight:bold;border:2px solid {theme.SURFACE};")
         self.set_path(path)
         self.set_number(None)
@@ -70,12 +71,20 @@ class PdfCard(QFrame):
     def set_path(self, path: str):
         self.path = path
         self.name_label.setText(os.path.basename(path))
+        self._describe()
 
     def set_number(self, number: Optional[int]):
         self._number = number
         self.badge.setVisible(number is not None)
         self.badge.setText(str(number or ""))
         self._apply_style()
+        self._describe()
+
+    def _describe(self):
+        """Ce qu'annonce un lecteur d'écran."""
+        self.setAccessibleName(", ".join(filter(None, (
+            self.name_label.text(), self.pages_label.text(),
+            self._number and f"sélectionné, numéro {self._number}"))))
 
     def set_active(self, active: bool):
         if self._active != active:
@@ -85,11 +94,13 @@ class PdfCard(QFrame):
     def _apply_style(self):
         if self._number is not None or self._active:
             wash = theme.GOLD_PALE if self._number is None else theme.GOLD_WASH
-            self.setStyleSheet("#PdfCard{%s}" % theme.spine(theme.GOLD, wash))
+            style = "#PdfCard{%s}" % theme.spine(theme.GOLD, wash)
         else:
-            self.setStyleSheet("#PdfCard{%s}#PdfCard:hover{%s}" % (
+            style = "#PdfCard{%s}#PdfCard:hover{%s}" % (
                 theme.spine("transparent", theme.SURFACE),
-                theme.spine(theme.NAVY, theme.SURFACE, theme.BORDER_STRONG)))
+                theme.spine(theme.NAVY, theme.SURFACE, theme.BORDER_STRONG))
+        self.setStyleSheet(style + "#PdfCard:focus{%s}" % "".join(
+            f"border-{side}-color:{theme.NAVY};" for side in ("top", "right", "bottom")))
 
     def load(self):
         """Lit le fichier : vignette et nombre de pages."""
@@ -100,13 +111,15 @@ class PdfCard(QFrame):
                     notice, pages = "🔒 Protégé par mot de passe", "protégé"
                 else:
                     pages = f"{doc.page_count} page(s)"
-                    picture = rendering.thumbnail(doc[0], THUMB)
+                    picture = rendering.thumbnail(doc[0], THUMB,
+                                                  self.devicePixelRatioF())
         except Exception as error:           # l'utilisateur lit « illisible »
             logger.info("%s illisible : %s", self.path, error)
         self.thumb.setPixmap(picture)
         if picture.isNull():
             self.thumb.setText(notice)
         self.pages_label.setText(pages)
+        self._describe()
 
     # ----------------------------------------------------------- souris --
     def mousePressEvent(self, event):
@@ -137,6 +150,7 @@ class Gallery(QScrollArea):
         self._flow = FlowLayout(content)
         self.setWidgetResizable(True)
         self.setWidget(content)
+        self.setAccessibleName("Documents")
         self._hint = QLabel("Glissez-déposez des fichiers PDF ici\n"
                             "ou utilisez « Ajouter des PDF »", content)
         self._hint.setAlignment(Qt.AlignCenter)
@@ -206,6 +220,12 @@ class Gallery(QScrollArea):
     def stop_loading(self):
         self._to_load.clear()
 
+    def event(self, event):
+        if event.type() == QEvent.DevicePixelRatioChange:    # autre écran
+            self._to_load = list(self._cards.values())
+            self._timer.start()
+        return super().event(event)
+
     # -------------------------------------------------------- sélection --
     def select(self, paths: Iterable[str]):
         """Remplace la sélection, numérotée dans l'ordre reçu."""
@@ -238,6 +258,36 @@ class Gallery(QScrollArea):
     def reveal(self, path: str):
         if path in self._cards:
             self.ensureWidgetVisible(self._cards[path])
+
+    # --------------------------------------------------------- clavier --
+    def focused(self) -> Optional[str]:
+        """Document qui a le focus."""
+        return next((path for path, card in self._cards.items() if card.hasFocus()),
+                    None)
+
+    def targets(self) -> List[str]:
+        """Documents visés par une touche : la sélection, sinon celui qui a le
+        focus."""
+        return self.selection or list(filter(None, [self.focused()]))
+
+    def keyPressEvent(self, event):
+        """Flèches : d'un document à l'autre ; Espace : (dé)sélectionner ; Entrée :
+        ouvrir."""
+        cards, path, key = list(self._cards.values()), self.focused(), event.key()
+        columns = sum(card.y() == cards[0].y() for card in cards)
+        steps = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_Up: -columns,
+                 Qt.Key_Down: columns, Qt.Key_Home: -len(cards), Qt.Key_End: len(cards)}
+        if cards and key in steps:
+            position = self.paths().index(path) + steps[key] if path else 0
+            card = cards[max(0, min(position, len(cards) - 1))]
+            card.setFocus()
+            self.ensureWidgetVisible(card)
+        elif path and key == Qt.Key_Space:
+            self.toggle(path)
+        elif path and key in (Qt.Key_Return, Qt.Key_Enter):
+            self.opened.emit(path)
+        else:
+            super().keyPressEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

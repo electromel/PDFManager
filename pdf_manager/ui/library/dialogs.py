@@ -6,14 +6,16 @@ Résultats d'une recherche, réglages et compte rendu d'une optimisation.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton, QRadioButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QHeaderView, QLabel, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ...core import optimize
@@ -36,42 +38,60 @@ def _button_row(*buttons: QPushButton) -> QHBoxLayout:
 
 
 class SearchResultsDialog(QDialog):
-    """Documents où le texte a été trouvé ; un double-clic en ouvre un."""
+    """Pages où le texte a été trouvé, par document. La fenêtre peut rester ouverte
+    pendant que l'on va de l'une à l'autre."""
 
-    opened = Signal(str)
+    opened = Signal(str, int)            # document, page à montrer
 
     def __init__(self, results: List[dict], query: str, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(f"Résultats pour « {query} »")
-        self.resize(560, 420)
-        pages = sum(len(result["pages"]) for result in results)
-        documents = sum(bool(result["pages"]) for result in results)
-        self.list = QListWidget()
-        self.list.itemDoubleClicked.connect(
-            lambda item: self.opened.emit(item.data(Qt.UserRole)))
-        for result in results:
-            self._add(result)
+        self.resize(660, 460)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setExpandsOnDoubleClick(False)
+        self.tree.itemActivated.connect(lambda item: self.opened.emit(
+            item.data(0, Qt.UserRole), item.data(0, Qt.UserRole + 1)))
+        hits = [self._add(result) for result in results]
         close = QPushButton("Fermer")
-        close.clicked.connect(self.accept)
+        close.clicked.connect(self.close)
         column = QVBoxLayout(self)
         column.addWidget(QLabel(
-            f"{pages} page(s) trouvée(s) dans {documents} document(s)." if pages
-            else "Aucune correspondance."))
-        column.addWidget(self.list)
+            f"{sum(hits)} page(s) dans {sum(map(bool, hits))} document(s). Double-clic ou "
+            "Entrée : aller à la page." if any(hits) else "Aucune correspondance."))
+        column.addWidget(self.tree)
         column.addLayout(_button_row(close))
 
-    def _add(self, result: dict):
-        name = os.path.basename(result["path"])
-        if result["pages"]:
-            text = f"📄  {name}  —  pages : {', '.join(map(str, result['pages']))}"
-        elif not result["has_text"]:
-            text = f"⚠  {name}  —  pas de texte (document scanné ? lancez l'OCR)"
+    def _add(self, result: dict) -> int:
+        """Une ligne pour le document et une par page. Renvoie le nombre de pages."""
+        hits = result.get("hits", [])
+        if hits:
+            state = f"{len(hits)} page(s)"
+        elif result["status"] != "done":
+            state = result["error"]
+        elif result["has_text"]:
+            state = "aucune correspondance"
         else:
-            text = f"—  {name}  —  aucune correspondance"
-        item = QListWidgetItem(text, self.list)
-        item.setData(Qt.UserRole, result["path"])
-        if not result["pages"]:
-            item.setForeground(Qt.gray)
+            state = "pas de texte (document scanné ? lancez l'OCR)"
+        item = self._line(self.tree, f"{os.path.basename(result['path'])}  —  {state}",
+                          result["path"], hits[0]["page"] if hits else 0)
+        if not hits:
+            item.setForeground(0, QColor(theme.INK_FAINT))
+        for hit in hits:
+            times = f" ({hit['count']} fois)" if hit["count"] > 1 else ""
+            self._line(item, f"Page {hit['page'] + 1}{times} :  {hit['extract']}",
+                       result["path"], hit["page"])
+        item.setExpanded(True)
+        return len(hits)
+
+    @staticmethod
+    def _line(parent, text: str, path: str, page: int) -> QTreeWidgetItem:
+        line = QTreeWidgetItem(parent, [text])
+        line.setToolTip(0, text)
+        line.setData(0, Qt.UserRole, path)
+        line.setData(0, Qt.UserRole + 1, page)
+        return line
 
 
 class OptimizeDialog(QDialog):
@@ -91,56 +111,51 @@ class OptimizeDialog(QDialog):
             "réparé si nécessaire, nettoyé puis compressé.",
             f"color:{theme.INK_SOFT};"))
 
-        self.deep_box = QCheckBox("Contrôle approfondi (rendu de chaque page, plus lent)")
+        self.deep_box = QCheckBox("Contrôle approfondi (plus lent)")
         self.deep_box.setToolTip("Rend chaque page en miniature pour détecter les pages "
                                  "dont le contenu est corrompu.")
         self.repair_box = QCheckBox("Réparer les documents endommagés")
         self.repair_box.setChecked(True)
-        self._add_group("Contrôle", self.deep_box, self.repair_box)
+        self._add_group("Contrôle", 2, self.deep_box, self.repair_box)
 
-        self._add_cleaning()
+        self._cleaning = {}
+        for key, label, hint, default in optimize.CLEAN_OPTIONS:
+            box = self._cleaning[key] = QCheckBox(label)
+            box.setToolTip(hint)
+            box.setChecked(default)
+        self._add_group("Nettoyage", 3, *self._cleaning.values())
 
         self.level_box = QComboBox()
         for level, label in optimize.COMPRESS_LABELS.items():
             self.level_box.addItem(label, level)
         self.level_box.setCurrentIndex(self.level_box.findData("standard"))
-        self._add_group("Compression", self.level_box, _note(
+        self._add_group("Compression", 1, self.level_box, _note(
             "Les deux derniers niveaux ré-échantillonnent les images : le texte reste "
-            "intact, les photos et les scans perdent en finesse. Si le résultat est "
-            "plus gros que l'original, celui-ci est conservé.",
+            "intact, les photos et les scans perdent en finesse. S'il n'y a rien à "
+            "réparer ni à retirer et rien à gagner, l'original est conservé.",
             f"color:{theme.INK_FAINT};font-size:12px;"))
 
         self.replace_radio = QRadioButton("Remplacer les fichiers d'origine")
         self.replace_radio.setChecked(True)
         self.copy_radio = QRadioButton(
             f"Créer une copie suffixée « {optimize.COPY_SUFFIX} »")
-        self._add_group("Résultat", self.replace_radio, self.copy_radio)
+        self._add_group("Résultat", 2, self.replace_radio, self.copy_radio)
 
         cancel, accept = QPushButton("Annuler"), QPushButton("Optimiser")
         cancel.clicked.connect(self.reject)
         accept.clicked.connect(self.accept)
         accept.setDefault(True)
         self._column.addLayout(_button_row(cancel, accept))
+        # Sans ce minimum, Qt rogne les cases plutôt que d'agrandir la boîte.
+        self.setMinimumHeight(self._column.heightForWidth(self.minimumWidth()))
 
-    def _add_group(self, title: str, *widgets: QWidget):
+    def _add_group(self, title: str, columns: int, *widgets: QWidget):
         group = QGroupBox(title)
-        column = QVBoxLayout(group)
-        for widget in widgets:
-            column.addWidget(widget)
-        self._column.addWidget(group)
-
-    def _add_cleaning(self):
-        """Une case par option, sur deux colonnes."""
-        group = QGroupBox("Nettoyage")
         grid = QGridLayout(group)
         grid.setHorizontalSpacing(18)
-        self._cleaning = {}
-        rows = (len(optimize.CLEAN_OPTIONS) + 1) // 2
-        for index, (key, label, hint, default) in enumerate(optimize.CLEAN_OPTIONS):
-            box = self._cleaning[key] = QCheckBox(label)
-            box.setToolTip(hint)
-            box.setChecked(default)
-            grid.addWidget(box, index % rows, index // rows)
+        rows = math.ceil(len(widgets) / columns)
+        for index, widget in enumerate(widgets):
+            grid.addWidget(widget, index % rows, index // rows)
         self._column.addWidget(group)
 
     def in_place(self) -> bool:

@@ -1,8 +1,8 @@
 """
 batch.py
 ========
-Traitements appliqués à plusieurs documents : OCR, optimisation, fusion,
-impression. Chacun prépare les documents, montre sa progression, puis rend compte.
+Traitements appliqués à plusieurs documents : OCR, optimisation, fusion, impression,
+recherche. Chacun prépare les documents, montre sa progression, puis rend compte.
 """
 
 from __future__ import annotations
@@ -237,3 +237,18 @@ class Batch(QObject):
                          "Ces documents n'ont pas pu être lus (illisibles ou protégés "
                          "par un mot de passe) :\n\n" + "\n".join(failed))
         self.message.emit(printing.summary(printed))
+
+    # ------------------------------------------------------- recherche --
+    def search(self, paths: List[str], query: str) -> Optional[List[dict]]:
+        """Cherche un texte dans des documents, tels qu'ils sont à l'écran s'ils sont
+        ouverts. Renvoie None si l'utilisateur renonce."""
+        items = []
+        for path in paths:
+            item, panel = {"path": path}, self._tabs.find(path)
+            if panel:
+                item["password"] = panel.session.password
+                if panel.session.modified:
+                    item["data"] = document.snapshot(panel.session.doc)
+            items.append(item)
+        outcome = tasks.run(self._window, "Recherche", "search", items, query=query)
+        return None if outcome.cancelled else outcome.results

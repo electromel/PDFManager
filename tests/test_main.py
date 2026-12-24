@@ -1,6 +1,7 @@
 """Démarrage : arguments, réglages, erreurs inattendues, autotest."""
 
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -8,8 +9,12 @@ from unittest import mock
 
 from support import ROOT, FileCase, QtCase
 
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QMessageBox
+
 from pdf_manager import main, selftest
 from pdf_manager.core import ocr
+from pdf_manager.ui import theme
 
 
 class SetupTest(QtCase):
@@ -29,6 +34,38 @@ class SetupTest(QtCase):
     def test_application_settings(self):
         self.assertEqual(self.app.applicationName(), "PDF Manager")
         self.assertFalse(self.app.windowIcon().isNull())
+
+    def test_buttons_of_qt_are_in_french(self):
+        box = QMessageBox()
+        for button, label in ((QMessageBox.Yes, "Oui"), (QMessageBox.Cancel, "Annuler")):
+            self.assertEqual(box.addButton(button).text().replace("&", ""), label)
+
+
+class ThemeTest(QtCase):
+    @staticmethod
+    def luminance(color: str) -> float:
+        """Luminance relative, selon WCAG."""
+        parts = (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
+        red, green, blue = (part / 12.92 if part <= 0.04045
+                            else ((part + 0.055) / 1.055) ** 2.4 for part in parts)
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    def test_texts_are_readable(self):
+        """Contraste d'au moins 4,5 pour 1 (WCAG AA)."""
+        for text, grounds in ((theme.INK_FAINT, (theme.BASE, theme.SURFACE,
+                                                 theme.GOLD_PALE, theme.HOVER)),
+                              (theme.STEEL, (theme.INK,)), (theme.INK, (theme.GOLD,))):
+            for ground in grounds:
+                with self.subTest(text=text, ground=ground):
+                    low, high = sorted(map(self.luminance, (text, ground)))
+                    self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5)
+
+    def test_symbols_exist(self):
+        """Une image absente laisserait une case cochée sans coche, sans erreur."""
+        names = re.findall(r"url\((.+?)\)", self.app.styleSheet())
+        self.assertGreaterEqual(len(names), 3)
+        for name in names:
+            self.assertFalse(QPixmap(name).isNull(), name)
 
 
 class LayersTest(unittest.TestCase):

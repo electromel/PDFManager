@@ -28,16 +28,11 @@ ZOOM_MIN, ZOOM_MAX = 0.25, 5.0
 CONTINUOUS, THUMBNAILS = 0, 1
 
 _ONE_PAGE_HINT = (
-    "Zoom : molette + Ctrl • outils d'annotation dans la barre d'outils (reprise, "
-    "sélection de texte, surligneur, texte, dessin, cases à cocher) • double-clic "
-    "sur une annotation : la modifier • clic droit sur la page : menu des annotations")
+    "Ctrl+molette : zoom • double-clic sur une annotation : la modifier • clic droit : "
+    "menu")
 _PAGES_HINT = (
-    "Clic : (dé)sélectionner des pages, même non contiguës (Maj+clic : plage) • "
-    "glisser la sélection pour réordonner • clic entre 2 pages : point d'insertion du "
-    "collage • clic droit sur une vignette : pivoter / copier / coller / supprimer / "
-    "découper • clic droit sur une page : annotations • Ctrl+C/X/V : copier, couper, "
-    "coller des pages • Suppr : supprimer les pages sélectionnées • outils "
-    "d'annotation dans la barre d'outils")
+    "Clic : choisir des pages • glisser : les déplacer • clic entre deux pages : où "
+    "coller • clic droit : menu • Ctrl+molette : zoom")
 
 
 class ViewerWindow(QMainWindow):
@@ -67,6 +62,8 @@ class ViewerWindow(QMainWindow):
         for view in (self.thumbnails, self.continuous):
             view.pagesDropped.connect(actions.move)
             view.gapClicked.connect(actions.toggle_insert_point)
+            view.zoomRequested.connect(
+                lambda steps, spot: self._zoom(1.25 ** steps, spot))
             actions.insertPointChanged.connect(view.set_insert_point)
         self.continuous.pageClicked.connect(self.thumbnails.toggle)
         self.thumbnails.itemSelectionChanged.connect(
@@ -113,18 +110,27 @@ class ViewerWindow(QMainWindow):
         self._zoom(0.8)
 
     def zoom_fit(self):
-        self._zoom(1 / self._stack.currentWidget().zoom)
-
-    def _zoom(self, factor: float):
+        """À la largeur de la fenêtre ; les vignettes, à leur taille normale."""
         view = self._stack.currentWidget()
-        view.set_zoom(max(ZOOM_MIN, min(ZOOM_MAX, view.zoom * factor)))
+        self._zoom(view.fit_zoom() / view.zoom)
+
+    def _zoom(self, factor: float, spot=None):
+        view = self._stack.currentWidget()
+        view.set_zoom(max(ZOOM_MIN, min(ZOOM_MAX, view.zoom * factor)), spot)
         self._show_message(f"Zoom : {view.zoom * 100:.0f} %")
 
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.ControlModifier:
-            self.zoom_in() if event.angleDelta().y() > 0 else self.zoom_out()
-        else:
-            super().wheelEvent(event)
+    def show_page(self, index: int):
+        """Affiche cette page en grand."""
+        self.show_mode(CONTINUOUS)
+        self.continuous.reveal(index)
+
+    def focus_pages(self):
+        """Clavier sur les pages : défilement et raccourcis agissent aussitôt."""
+        self._stack.currentWidget().setFocus()
+
+    def createPopupMenu(self):
+        """Pas de menu proposant de masquer la barre d'outils : rien ne permettrait
+        de la faire revenir."""
 
     # ---------------------------------------------- annotation ou pages --
     # Une même touche agit sur l'annotation ou le texte choisi, sinon sur les pages.
@@ -135,6 +141,12 @@ class ViewerWindow(QMainWindow):
     def copy(self):
         if not (self.annotator.selection and self.annotator.copy_text()):
             self.page_actions.copy()
+
+    def select_all(self):
+        self.thumbnails.selectAll()
+
+    def print(self):
+        self.page_actions.print_document()
 
     def clear_annotations(self, family: str):
         """Efface une famille d'annotations sur la sélection, ou partout."""

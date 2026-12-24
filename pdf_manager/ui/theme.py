@@ -10,9 +10,13 @@ toutes fixées ici : celles laissées au système viendraient de sa palette somb
 
 from __future__ import annotations
 
+import os
 from string import Template
 
+from PySide6.QtCore import QDir
 from PySide6.QtGui import QColor, QPalette
+
+from ..core import files
 
 BASE = "#ECEEF2"          # fond des fenêtres
 SURFACE = "#FFFFFF"       # cartes, dialogues, champs
@@ -20,7 +24,8 @@ THUMB = "#F4F5F8"         # fond d'une vignette
 ROW = "#F7F8FA"           # une ligne sur deux dans les tableaux
 INK = "#0D1526"           # texte
 INK_SOFT = "#4B5675"      # texte secondaire
-INK_FAINT = "#8F99AD"     # indications, éléments inactifs
+INK_FAINT = "#5C677F"     # indications, lisibles sur tous les fonds clairs
+STEEL = "#8F99AD"         # éléments inactifs ; texte sur le fond de la barre d'état
 NAVY = "#1B3461"          # action, élément actif
 NAVY_LIGHT = "#243E76"    # le même, survolé
 GOLD = "#B8892C"          # sélection
@@ -39,6 +44,7 @@ ICON = "#243044"          # icônes
 
 def apply(app) -> None:
     """Style neutre, palette claire et feuille de style."""
+    QDir.setSearchPaths("assets", [os.path.join(files.app_folder(), "assets")])
     app.setStyle("Fusion")
     app.setPalette(_palette())
     app.setStyleSheet(Template(_QSS).substitute(
@@ -63,7 +69,7 @@ def _palette() -> QPalette:
             (QPalette.Link, NAVY)):
         palette.setColor(role, QColor(color))
     for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
-        palette.setColor(QPalette.Disabled, role, QColor(INK_FAINT))
+        palette.setColor(QPalette.Disabled, role, QColor(STEEL))
     return palette
 
 
@@ -79,6 +85,9 @@ QMainWindow, QWidget {
     background: $BASE;
     color: $INK;
 }
+
+/* Un texte repose sur le fond de son cadre, pas sur celui des fenêtres. */
+QLabel, QDialogButtonBox, QSizeGrip { background: transparent; }
 
 /* ═══ TOOLTIPS ═════════════════════════════════════════════════════
    Style explicite : sans lui, Windows en mode sombre fournit un fond
@@ -107,7 +116,7 @@ QToolBar QToolButton {
     background: transparent;
     border: none;
     border-radius: 2px;
-    padding: 7px 11px;
+    padding: 10px 11px;
     margin: 0 1px;
     font-size: 12px;
     font-weight: 600;
@@ -200,7 +209,8 @@ QComboBox {
 }
 
 QComboBox:hover { border-color: $NAVY; }
-QComboBox::drop-down { border: none; width: 20px; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: url(assets:chevron.svg); width: 14px; height: 14px; }
 
 /* Liste déroulante : couleurs explicites (sinon palette système sombre). */
 QComboBox QAbstractItemView {
@@ -211,7 +221,7 @@ QComboBox QAbstractItemView {
     selection-color: $INK;
 }
 
-QLineEdit {
+QLineEdit, QPlainTextEdit {
     background: $SURFACE;
     border: 1px solid $BORDER;
     border-radius: 2px;
@@ -220,7 +230,7 @@ QLineEdit {
     selection-background-color: $NAVY;
 }
 
-QLineEdit:focus {
+QLineEdit:focus, QPlainTextEdit:focus {
     border-color: $NAVY;
 }
 
@@ -255,7 +265,7 @@ QScrollBar::handle:vertical {
     min-height: 28px;
 }
 
-QScrollBar::handle:vertical:hover { background: $INK_FAINT; }
+QScrollBar::handle:vertical:hover { background: $STEEL; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 QScrollBar:horizontal {
@@ -270,7 +280,7 @@ QScrollBar::handle:horizontal {
     min-width: 28px;
 }
 
-QScrollBar::handle:horizontal:hover { background: $INK_FAINT; }
+QScrollBar::handle:horizontal:hover { background: $STEEL; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 
 /* ═══ LIST (vignettes viewer) ══════════════════════════════════════ */
@@ -300,7 +310,7 @@ QListWidget::item:selected {
 QStatusBar {
     background: $INK;
     border-top: none;
-    color: $INK_FAINT;
+    color: $STEEL;
     font-size: 11px;
     padding: 2px 8px;
 }
@@ -361,6 +371,8 @@ QCheckBox::indicator, QRadioButton::indicator {
 
 QCheckBox::indicator { border-radius: 2px; }
 QRadioButton::indicator { border-radius: 8px; }
+QCheckBox::indicator:checked { image: url(assets:check.svg); }
+QRadioButton::indicator:checked { image: url(assets:dot.svg); }
 
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {
     border-color: $NAVY;
@@ -376,7 +388,7 @@ QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
     border-color: $BORDER;
 }
 
-QCheckBox:disabled, QRadioButton:disabled { color: $INK_FAINT; }
+QCheckBox:disabled, QRadioButton:disabled { color: $STEEL; }
 
 /* ═══ GROUPES ══════════════════════════════════════════════════════ */
 
@@ -398,10 +410,6 @@ QGroupBox::title {
     font-size: 11px;
     text-transform: uppercase;
 }
-
-/* Les libellés d'un groupe reposent sur son fond blanc, pas sur le gris
-   de la fenêtre hérité de la règle QWidget. */
-QGroupBox QLabel { background: transparent; }
 
 /* ═══ ARBRE (rapport d'optimisation) ═══════════════════════════════ */
 

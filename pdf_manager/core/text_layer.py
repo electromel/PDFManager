@@ -8,9 +8,13 @@ Une page numérisée n'en a pas : il faut d'abord la passer à l'OCR.
 
 from __future__ import annotations
 
-import pymupdf
+import re
+import unicodedata
+from bisect import bisect_right
+from itertools import accumulate
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
-from . import coords
+import pymupdf
 
 
 def exists(doc: "pymupdf.Document", index: int) -> bool:
@@ -18,43 +22,149 @@ def exists(doc: "pymupdf.Document", index: int) -> bool:
     return bool(doc[index].get_text().strip())
 
 
-def select(doc: "pymupdf.Document", index: int, start, stop) -> dict:
-    """Texte entre deux points affichés, au fil de la lecture.
+# --------------------------------------------------------------------------- #
+#  Sélection
+# --------------------------------------------------------------------------- #
+class Line(NamedTuple):
+    """Une ligne de texte, telle que la page s'affiche."""
+    letters: List[Tuple[str, "pymupdf.Rect"]]
+    box: "pymupdf.Rect"
+    paragraph: "pymupdf.Rect"
+    axis: Tuple[float, float]            # sens de lecture
 
-    Renvoie {"text": texte, "rects": rectangles affichés à mettre en évidence},
-    vides si la page n'a pas de texte à cet endroit."""
-    page = doc[index]
-    start, stop = coords.to_pdf(page, start), coords.to_pdf(page, stop)
-    quads = selection_quads(page, start, stop)
-    text = ""
-    if quads:
-        text = page.get_text_selection(start, stop) or ""
-        if not text.strip():
-            text = page.get_text_selection(stop, start) or ""
-    return {"text": text,
-            "rects": [coords.rect_to_view(page, pymupdf.Rect(q)) for q in quads]}
+    def before(self, point) -> int:
+        """Nombre de lettres qui précèdent ce point."""
+        def along(x, y):
+            return x * self.axis[0] + y * self.axis[1]
+        return sum(along((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2) < along(*point)
+                   for _letter, box in self.letters)
+
+    def _gaps(self, box, point) -> Tuple[float, float]:
+        """Distance d'un point à ce cadre : dans le sens de la ligne, en travers."""
+        x, y = point
+        gaps = max(box.x0 - x, 0, x - box.x1), max(box.y0 - y, 0, y - box.y1)
+        return gaps if abs(self.axis[0]) >= abs(self.axis[1]) else gaps[::-1]
+
+    def beside(self, point) -> bool:
+        """Ce point est-il à la hauteur du paragraphe, dedans ou dans la marge ?"""
+        height = min(self.box.width, self.box.height)
+        return self._gaps(self.paragraph, point)[1] <= height / 2
+
+    def distance(self, point) -> tuple:
+        """Éloignement, du paragraphe puis de la ligne. Dans la marge d'un titre,
+        c'est lui qui est visé, et non le paragraphe suivant, même plus proche."""
+        aside, across = self._gaps(self.paragraph, point)
+        return (not self.beside(point), aside + 10 * across,
+                *self._gaps(self.box, point)[::-1])
 
 
-def selection_quads(page: "pymupdf.Page", start, stop) -> list:
-    """Contour de chaque ligne sélectionnée entre deux points internes. MuPDF
-    suit le sens de lecture : un geste vers le haut se lit à l'envers."""
-    return (pymupdf.get_highlight_selection(page, start=start, stop=stop)
-            or pymupdf.get_highlight_selection(page, start=stop, stop=start)
-            or [])
+def lines(page: "pymupdf.Page") -> List[Line]:
+    """Lignes de texte de la page, dans l'ordre de lecture."""
+    turn, found = page.rotation_matrix, []
+    for block in page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+        paragraph = pymupdf.Rect(block["bbox"]) * turn
+        for line in block["lines"]:
+            letters = [(char["c"], pymupdf.Rect(char["bbox"]) * turn)
+                       for span in line["spans"] for char in span["chars"]]
+            if any(letter.strip() for letter, _box in letters):
+                axis = pymupdf.Point(line["dir"]) * turn - pymupdf.Point(0, 0) * turn
+                found.append(Line(letters, _around(letters), paragraph, tuple(axis)))
+    return found
 
 
-def search_file(path: str, query: str) -> dict:
-    """Pages d'un fichier qui contiennent ce texte, sans tenir compte des
-    majuscules : {"pages": numéros à partir de 1, "has_text": bool}."""
-    query = query.lower().strip()
-    pages, has_text = [], False
-    try:
-        with pymupdf.open(path) as doc:
-            for page in doc:
-                text = page.get_text().lower()
-                has_text = has_text or bool(text.strip())
-                if query and query in text:
-                    pages.append(page.number + 1)
-    except Exception:
-        pass
-    return {"pages": pages, "has_text": has_text}
+def _around(letters) -> "pymupdf.Rect":
+    boxes = [box for _letter, box in letters]
+    return pymupdf.Rect(min(b.x0 for b in boxes), min(b.y0 for b in boxes),
+                        max(b.x1 for b in boxes), max(b.y1 for b in boxes))
+
+
+def _is_near(found: List[Line], start, stop) -> bool:
+    """Un geste entre ces deux points touche-t-il du texte ?"""
+    area = pymupdf.Rect(start, stop).normalize() + (-1, -1, 1, 1)
+    return any(line.beside(start) or line.beside(stop) or line.box.intersects(area)
+               for line in found)
+
+
+def _place(found: List[Line], point) -> Tuple[int, int]:
+    """Endroit visé dans le texte : numéro de la ligne, rang de la lettre."""
+    number = min(range(len(found)), key=lambda i: found[i].distance(point))
+    return number, found[number].before(point)
+
+
+def select(found: List[Line], start, stop) -> dict:
+    """Texte entre deux points de la page, au fil de la lecture, quel que soit le
+    sens du geste : {"text": texte, "rects": une zone par ligne}. Vide si le geste
+    ne touche pas de texte."""
+    start, stop = pymupdf.Point(start), pymupdf.Point(stop)
+    if not _is_near(found, start, stop):
+        return {"text": "", "rects": []}
+    (first, begin), (last, end) = sorted(_place(found, point) for point in (start, stop))
+    parts = [line.letters for line in found[first:last + 1]]
+    parts[-1] = parts[-1][:end]
+    parts[0] = parts[0][begin:]
+    parts = [part for part in parts if any(letter.strip() for letter, _box in part)]
+    return {"text": "\n".join("".join(letter for letter, _box in part)
+                              for part in parts),
+            "rects": [_around(part) for part in parts]}
+
+
+# --------------------------------------------------------------------------- #
+#  Recherche
+# --------------------------------------------------------------------------- #
+_BEFORE, _AFTER = 6, 9                   # mots cités autour de l'expression
+
+#: Écritures différentes d'un même texte. Les traits d'union sont ignorés : celui
+#: d'un mot coupé en fin de ligne ne se distingue pas des autres.
+_SAME = str.maketrans({
+    "’": "'", "‘": "'", "ʼ": "'", "œ": "oe", "Œ": "oe", "æ": "ae", "Æ": "ae",
+    **dict.fromkeys("-‐‑‒–—\u00ad")})
+
+
+def _plain(word: str) -> str:
+    """Un mot réduit à ce qui compte pour la recherche : ni majuscule, ni accent,
+    ni ligature."""
+    letters = unicodedata.normalize("NFKD", word.translate(_SAME))
+    return "".join(c for c in letters if not unicodedata.combining(c)).casefold()
+
+
+def _words(text: str) -> List[Tuple[str, str]]:
+    """Mots du texte, et leur forme simplifiée."""
+    joined = re.sub(r"(?<=\w)[-\u00ad]\s*\n\s*(?=\w)", "", text)
+    pairs = ((word, _plain(word)) for word in joined.split())
+    return [(word, plain) for word, plain in pairs if plain]
+
+
+def find(text: str, query: str) -> Optional[Tuple[int, str]]:
+    """Nombre d'apparitions de cette expression, et le premier passage. None si
+    elle n'y est pas. Les retours à la ligne ne comptent pas."""
+    words = _words(text)
+    wanted = " ".join(plain for _word, plain in _words(query))
+    plain_text = " ".join(plain for _word, plain in words)
+    at = plain_text.find(wanted) if wanted else -1
+    if at < 0:
+        return None
+    starts = list(accumulate((len(plain) + 1 for _word, plain in words), initial=0))
+    first = bisect_right(starts, at) - 1
+    last = bisect_right(starts, at + len(wanted) - 1) - 1
+    begin, end = max(0, first - _BEFORE), min(len(words), last + 1 + _AFTER)
+    passage = " ".join(word for word, _plain in words[begin:end])
+    return plain_text.count(wanted), ("… " * (begin > 0) + passage
+                                      + " …" * (end < len(words)))
+
+
+def search(doc: "pymupdf.Document", query: str,
+           progress: Optional[Callable[[float, str], None]] = None) -> dict:
+    """Pages où se trouve cette expression, sans égard aux majuscules, aux accents
+    ni aux retours à la ligne : {"hits": [{"page", "count", "extract"}, …],
+    "has_text": le document contient-il du texte ?}."""
+    hits, has_text = [], False
+    for page in doc:
+        if progress:
+            progress(page.number / doc.page_count,
+                     f"Page {page.number + 1} sur {doc.page_count}…")
+        text = page.get_text()
+        has_text = has_text or bool(text.strip())
+        found = find(text, query)
+        if found:
+            hits.append({"page": page.number, "count": found[0], "extract": found[1]})
+    return {"hits": hits, "has_text": has_text}

@@ -288,6 +288,9 @@ class _Pass:
     def compress(self) -> str:
         self._say("compression…")
         self.data, self.shrunk = _pack(self.doc, self.level), ""
+        if len(self.data) > self.result["size_before"]:
+            # L'original regroupait déjà ses objets : on en fait autant.
+            self.data = min(self.data, self.doc.tobytes(**_COMPACT), key=len)
         if self.level == "none":
             return "désactivée"
         label = COMPRESS_LABELS[self.level].split(" — ")[0].lower()
@@ -322,24 +325,33 @@ class _Pass:
         except OSError as error:
             raise _Stopped(str(error), "Fermez-le puis relancez l'optimisation.") \
                 from error
-        if self.level != "none":
-            label = COMPRESS_LABELS[self.level].split(" — ")[0]
-            result["actions"].append(f"Compression « {label} »")
-            if self.shrunk:
-                result["actions"].append(self.shrunk)
-            if self.level != "light" and result["report"]["fonts"]:
-                result["actions"].append(
-                    _count(result["report"]["fonts"], "police incorporée",
-                           "polices incorporées")
-                    + " réduite(s) aux caractères utilisés")
+        result["actions"] += self._compression()
         result.update(status="done", size_after=size)
         result["summary"] = f"Terminé — {_size_change(result)}."
+        if in_place and size > result["size_before"]:
+            result["notes"] = ["Plus gros que l'original, mais réparé ou nettoyé "
+                               "comme demandé."]
         return "fichier écrit"
+
+    def _compression(self) -> List[str]:
+        """Ce que la compression a fait, pour le rapport."""
+        if self.level == "none":
+            return []
+        done = [f"Compression « {COMPRESS_LABELS[self.level].split(' — ')[0]} »"]
+        if self.shrunk:
+            done.append(self.shrunk)
+        fonts = self.result["report"]["fonts"]
+        if fonts and self.level != "light":
+            done.append(_count(fonts, "police incorporée", "polices incorporées")
+                        + " réduite(s) aux caractères utilisés")
+        return done
 
     def _reasons(self, size: int) -> List[str]:
         """Pourquoi l'original est conservé : une raison courte par ligne."""
+        damaged = inspection.needs_repair(self.result["report"])
         return [
-            "Rien à réparer : le contrôle n'a signalé aucun défaut.",
+            "Réparation nécessaire, mais elle était désactivée." if damaged
+            else "Rien à réparer : le contrôle n'a signalé aucun défaut.",
             "Rien à retirer : les données visées étaient absentes." if self.wanted
             else "Nettoyage : aucune option n'était cochée.",
             "Compression : désactivée." if self.level == "none"

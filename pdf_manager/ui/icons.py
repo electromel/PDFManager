@@ -7,11 +7,15 @@ fichier à livrer avec l'application.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtGui import QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 from . import theme
+
+SIZE = 22                        # côté d'une icône, dans les barres d'outils
 
 # Corps SVG (24x24) de chaque icône.
 _ICONS = {
@@ -83,17 +87,24 @@ _ICONS = {
 }
 
 
-def icon(name: str, color: str = theme.ICON, size: int = 22) -> QIcon:
-    """Icône de ce nom, vide s'il n'existe pas."""
+@lru_cache(maxsize=None)
+def icon(name: str, color: str = theme.ICON, size: int = SIZE) -> QIcon:
+    """Icône de ce nom, vide s'il n'existe pas. Elle est dessinée pour la densité
+    de chaque écran, donc nette partout."""
+    result = QIcon()
     if name not in _ICONS:
-        return QIcon()
+        return result
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
            f'stroke="{color}" stroke-width="2" stroke-linecap="round" '
            f'stroke-linejoin="round">{_ICONS[name]}</svg>')
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    renderer.render(painter, QRectF(0, 0, size, size))
-    painter.end()
-    return QIcon(pixmap)
+    for density in {screen.devicePixelRatio() for screen in QGuiApplication.screens()}:
+        pixels = round(size * density)
+        pixmap = QPixmap(pixels, pixels)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter, QRectF(0, 0, pixels, pixels))
+        painter.end()
+        pixmap.setDevicePixelRatio(density)
+        result.addPixmap(pixmap)
+    return result

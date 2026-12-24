@@ -39,8 +39,11 @@ bibliothèques requises sont embarqués).
   documents sélectionnés partent en **un seul travail d'impression**.
 - **Retirer** des documents : de la liste seulement, ou mise à la **corbeille**
   de Windows. **Renommer** un document, même ouvert dans un onglet.
-- **Recherche plein texte** dans les documents sélectionnés (résultats par
-  document et par page, double-clic pour ouvrir la page).
+- **Recherche plein texte** dans les documents sélectionnés, ou dans toute la
+  liste si rien n'est sélectionné. Majuscules, accents, traits d'union et retours
+  à la ligne ne comptent pas. Les résultats donnent chaque page avec le passage
+  trouvé ; un double-clic y mène, et la fenêtre reste ouverte pour passer à la
+  suivante. Un document ouvert est cherché tel qu'il est à l'écran.
 
 Avant de traiter, d'imprimer ou de fermer un document modifié dans un onglet,
 l'application propose de l'enregistrer. Le mot de passe d'un document protégé
@@ -50,16 +53,18 @@ est demandé au besoin, et la protection est conservée.
 
 - **Affichage 1 page** en grand, avec **zoom**.
 - **Affichage multi-pages** : **en continu** (par défaut) ou en **vignettes**,
-  les deux avec zoom (boutons ➖ ➕ ⤢ ou molette + Ctrl).
+  les deux avec zoom : boutons ➖ ➕, ou **`Ctrl`+molette**, qui agrandit autour de
+  la souris. Le passage lu reste à l'écran. **« Ajuster »** donne aux pages la
+  largeur de la fenêtre.
 - **OCR** du document ouvert (bouton dédié).
 - **Découpe (split)** : clic droit sur une page → découper **avant** ou
   **après** cette page.
 - **Rotation** des pages (90° / 180°, sens horaire / anti-horaire) : pages
-  sélectionnées, ou tout le document si rien n'est sélectionné.
+  sélectionnées, qui le restent, ou tout le document si rien n'est sélectionné.
 - **Suppression** d'une ou plusieurs pages sélectionnées : bouton corbeille ou
   touche **`Suppr`** (une confirmation est demandée ; supprimer *toutes* les
   pages est refusé).
-- **Réorganisation** des pages par glisser-déposer (mode vignettes).
+- **Réorganisation** des pages par glisser-déposer, dans les deux affichages.
 
 #### Annotation
 
@@ -141,6 +146,26 @@ d'outils (mode continu) : ils s'excluent mutuellement et se quittent par
   - Un document **signé électroniquement** perdrait la validité de sa signature :
     l'application prévient et propose d'enregistrer une copie.
 
+### Raccourcis clavier
+
+`Ctrl+P` et `Ctrl+A` agissent sur le volet où l'on travaille : la liste des
+documents, ou le document ouvert.
+
+| Touches | Liste des documents | Document ouvert |
+|---|---|---|
+| `Ctrl+P` | Imprimer la sélection | Imprimer le document |
+| `Ctrl+A` | Tout sélectionner / désélectionner | Sélectionner toutes les pages |
+| `Suppr` | Retirer ou mettre à la corbeille | Supprimer l'annotation reprise, sinon les pages sélectionnées |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | | Copier / couper / coller des pages, ou copier le texte sélectionné |
+| Flèches, `Début`, `Fin` | Passer d'un document à l'autre | Faire défiler |
+| `Espace`, `Entrée`, `F2` | Sélectionner, ouvrir, renommer | |
+| `Ctrl`+molette, `Ctrl+plus`, `Ctrl+moins`, `Ctrl+0` | | Zoomer, ajuster à la largeur |
+| `Échap` | | Lever la sélection, puis quitter l'outil |
+
+Partout : `Ctrl+O` ajoute des PDF, `Ctrl+F` va à la recherche, `Ctrl+S` et
+`Ctrl+Maj+S` enregistrent le document affiché, `Ctrl+W` ferme son onglet et
+`Ctrl+Tab` passe au suivant, `Ctrl+Maj+Tab` au précédent.
+
 ### Impression
 
 Depuis la **visionneuse** (bouton imprimante ou `Ctrl+P`) ou depuis la
@@ -192,11 +217,12 @@ passage. Chaque étape est réglable dans la boîte de dialogue :
    ré-échantillonnent les images à 110 ou 96 ppp : le texte reste intact, les
    photos et les scans perdent en finesse.
 
-Deux garde-fous : si le résultat est **plus gros** que l'original, c'est
-l'original qui est conservé ; un document **signé électroniquement** n'est
-traité que si vous le confirmez. Le mot de passe d'un document protégé est
-demandé, et sa protection conservée. Le résultat remplace les fichiers d'origine ou crée
-des copies suffixées `_optimise`, au choix.
+Deux garde-fous : quand il n'y a rien à réparer ni à retirer, et rien à gagner,
+**l'original est conservé** ; un document **signé électroniquement** n'est traité
+que si vous le confirmez. Un document réparé ou nettoyé peut exceptionnellement
+grossir de quelques octets : le rapport le dit. Le mot de passe d'un document
+protégé est demandé, et sa protection conservée. Le résultat remplace les
+fichiers d'origine ou crée des copies suffixées `_optimise`, au choix.
 
 #### Le rapport
 
@@ -230,8 +256,8 @@ n'est écrit tant que vous n'enregistrez pas.
 
 ### Traitements longs
 
-L'OCR, l'optimisation et la fusion s'exécutent dans un **processus séparé** : la
-fenêtre reste fluide, **« Annuler » agit tout de suite**, et un document qui
+L'OCR, l'optimisation, la fusion et la recherche s'exécutent dans un **processus
+séparé** : la fenêtre reste fluide, **« Annuler » agit tout de suite**, et un document qui
 ferait planter le traitement n'arrête ni l'application ni les documents
 suivants. Un compte rendu nomme chaque document qui n'a pas abouti, avec la
 raison. Les pages à reconnaître sont transmises au moteur OCR sans fichier
@@ -353,7 +379,7 @@ PDFManager/
    │  ├─ pages.py        Tourner, déplacer, supprimer, copier, découper, fusionner
    │  ├─ annotations.py  Textes, tracés et surlignages posés sur une page
    │  ├─ forms.py        Cases à cocher des formulaires
-   │  ├─ text_layer.py   Sélection de texte et recherche
+   │  ├─ text_layer.py   Texte des pages : sélection et recherche
    │  ├─ coords.py       Page affichée et page enregistrée (rotation)
    │  ├─ inspection.py   Contrôle d'un document
    │  ├─ optimize.py     Réparation, nettoyage et compression
@@ -372,7 +398,7 @@ PDFManager/
       │  ├─ window.py    Fenêtre, barre d'outils, menus
       │  ├─ gallery.py   Vignettes des documents et sélection numérotée
       │  ├─ tabs.py      Onglets, travail non enregistré
-      │  ├─ batch.py     OCR, optimisation, fusion et impression d'un lot
+      │  ├─ batch.py     OCR, optimisation, fusion, impression et recherche
       │  └─ dialogs.py   Résultats de recherche, options et rapport d'optimisation
       └─ viewer\         Un document ouvert
          ├─ window.py    Onglet : enregistrement, zoom, raccourcis

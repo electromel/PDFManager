@@ -6,7 +6,6 @@ from unittest import mock
 
 import pymupdf
 
-import support
 from support import (
     PASSWORD, FileCase, describe, make_damaged, make_encrypted, make_pdf,
     make_restricted, make_rich_pdf, make_scan, make_signed, page_texts,
@@ -199,7 +198,6 @@ class OptimizeTest(FileCase):
         with open(path, "rb") as f:
             self.assertEqual(f.read(), before)
 
-    @support.known_defect("U17")
     def test_bigger_result_is_not_kept(self):
         path = make_pdf(self.path("a.pdf"), pages=30)
         with pymupdf.open(path) as doc:
@@ -210,7 +208,6 @@ class OptimizeTest(FileCase):
                                         clean=DEFAULT_CLEAN)
         self.assertLessEqual(result["size_after"], result["size_before"])
 
-    @support.known_defect("U17")
     def test_unrepaired_damage_is_not_called_healthy(self):
         path = make_damaged(self.path("a.pdf"))
         result = optimize.optimize_file(path, repair=False, compress="none")

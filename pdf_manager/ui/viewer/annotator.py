@@ -40,6 +40,7 @@ class Annotator(QObject):
         self.tool: Optional[str] = None
         self.picked: Optional[dict] = None           # annotation reprise, et sa page
         self.selection: Optional[dict] = None        # texte du document sélectionné
+        self._lines: list = []                       # texte de la page, pendant le geste
         self._uses = {
             tools.PICK: self._move_picked,
             tools.TEXT_SELECT: self._announce_selection,
@@ -96,11 +97,12 @@ class Annotator(QObject):
             self._pick(page, point)
         elif self.tool == tools.TEXT_SELECT:
             self.release()
+            self._lines = text_layer.lines(self._session.doc[page])
 
     def _move(self, page: int, start, point):
         if self.tool == tools.TEXT_SELECT:           # montrée au fil du geste
-            found = text_layer.select(self._session.doc, page, start, point)
-            self.selection = {"page": page, "start": start, "stop": point, **found}
+            self.selection = {"page": page,
+                              **text_layer.select(self._lines, start, point)}
             self._show_marks()
 
     def _end(self, page: int, points: List["pymupdf.Point"]):
@@ -276,7 +278,7 @@ class Annotator(QObject):
                               "clic droit : copier ou surligner la sélection.")
             return
         self.release()
-        if text_layer.exists(self._session.doc, page):
+        if self._lines:
             self.message.emit("Aucun texte sélectionné.")
         else:
             self.message.emit(
@@ -300,12 +302,11 @@ class Annotator(QObject):
             self.message.emit("Aucun texte sélectionné à surligner : activez l'outil de "
                               "sélection de texte puis glissez sur le document.")
             return
-        chosen = self.selection
-        count = self._session.edit(lambda doc: annotations.highlight_selection(
-            doc, chosen["page"], chosen["start"], chosen["stop"],
-            self._settings.highlight_color), chosen["page"])
+        page, rects = self.selection["page"], self.selection["rects"]
+        self._session.edit(lambda doc: annotations.highlight_lines(
+            doc, page, rects, self._settings.highlight_color), page)
         self.release()
-        self.message.emit(f"{count} ligne(s) surlignée(s) (page {chosen['page'] + 1}).")
+        self.message.emit(f"{len(rects)} ligne(s) surlignée(s) (page {page + 1}).")
 
     # ------------------------------------------------------- clic droit --
     def _show_menu(self, page: int, point, position):

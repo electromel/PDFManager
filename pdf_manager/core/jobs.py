@@ -1,7 +1,7 @@
 """
 jobs.py
 =======
-Traitements longs : OCR, optimisation, fusion. Partie exécutée à part.
+Traitements longs : OCR, optimisation, fusion, recherche. Partie exécutée à part.
 
 L'application lance ce module dans un autre processus (voir `tasks.py`). Un PDF
 qui ferait planter la bibliothèque n'emporte alors que son propre traitement,
@@ -29,7 +29,7 @@ from typing import Callable, Dict
 
 import pymupdf
 
-from . import document, files, ocr, optimize, pages
+from . import document, files, ocr, optimize, pages, text_layer
 
 Progress = Callable[[float, str], None]      # part faite de l'élément, message
 
@@ -84,8 +84,18 @@ def _merge(item: dict, _options: dict, progress: Progress) -> dict:
     return {"out_path": item["out"]}
 
 
+def _search(item: dict, options: dict, progress: Progress) -> dict:
+    try:
+        doc = _open(item)
+    except document.PasswordError:
+        raise document.PasswordError(
+            "protégé par un mot de passe : ouvrez-le pour y chercher") from None
+    with doc:
+        return text_layer.search(doc, options["query"], progress)
+
+
 KINDS: Dict[str, Callable[[dict, dict, Progress], dict]] = {
-    "ocr": _recognise, "optimise": _optimise, "merge": _merge,
+    "ocr": _recognise, "optimise": _optimise, "merge": _merge, "search": _search,
 }
 
 
@@ -131,7 +141,8 @@ def run(request: dict, send: Callable[..., None]) -> None:
         try:
             result = {"status": "done", "error": "", **work(item, options, progress)}
         except Exception as error:
-            traceback.print_exc()            # recopié dans le journal
+            if not isinstance(error, document.PasswordError):    # rien d'anormal
+                traceback.print_exc()        # recopié dans le journal
             result = {"status": "failed", "error": explain(error), "out_path": None}
         send(result={"path": item["path"], **result})
 
@@ -150,7 +161,8 @@ def main() -> int:
     channel = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     if sys.stderr is not None:
-        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace",
+                               newline="\n")
 
     with os.fdopen(0, "rb", closefd=False) as stdin:
         request = json.loads(stdin.readline())

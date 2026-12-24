@@ -27,34 +27,38 @@ class ViewerToolBar(QToolBar):
         self._tool_buttons: list = []        # (bouton, outils qu'il regroupe)
         self._choices: list = []             # (entrée de menu, réglage, valeur)
         self.setMovable(False)
-        self.setIconSize(QSize(28, 28))
+        self.setIconSize(QSize(icons.SIZE, icons.SIZE))
         self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._add_save()
         self.addSeparator()
         self._add_modes()
         self.addSeparator()
-        self._add_action("minus", "Zoom arrière", viewer.zoom_out)
-        self._add_action("plus", "Zoom avant", viewer.zoom_in)
-        self._add_action("fit", "Zoom 100 %", viewer.zoom_fit, "Ajuster")
+        self._add_action("minus", "Zoom arrière", "Ctrl+molette, ou Ctrl et -",
+                         viewer.zoom_out, QKeySequence.ZoomOut)
+        self._add_action("plus", "Zoom avant", "Ctrl+molette, ou Ctrl et +",
+                         viewer.zoom_in, QKeySequence.ZoomIn, "Ctrl+=")
+        self._add_action("fit", "Ajuster", "à la largeur de la fenêtre  (Ctrl+0)",
+                         viewer.zoom_fit, "Ctrl+0", shown=True)
         self.addSeparator()
         self._add_rotation()
         self._add_action(
-            "trash", "Supprimer l'annotation reprise si elle existe, sinon la/les "
-            "page(s) sélectionnée(s)  (Suppr)", viewer.delete, key=QKeySequence.Delete)
+            "trash", "Supprimer", "l'annotation reprise si elle existe, sinon la/les "
+            "page(s) sélectionnée(s)  (Suppr)", viewer.delete, QKeySequence.Delete)
         self.addSeparator()
         self._add_tools()
         self.addSeparator()
         actions = viewer.page_actions
-        self._add_action("copy", "Copier la/les page(s) sélectionnée(s)  (Ctrl+C)",
-                         viewer.copy, key=QKeySequence.Copy)
-        self._add_action("scissors", "Couper la/les page(s) sélectionnée(s)  (Ctrl+X)",
-                         actions.cut, key=QKeySequence.Cut)
+        self._add_action("copy", "Copier", "la/les page(s) sélectionnée(s)  (Ctrl+C)",
+                         viewer.copy, QKeySequence.Copy)
+        self._add_action("scissors", "Couper", "la/les page(s) sélectionnée(s)  (Ctrl+X)",
+                         actions.cut, QKeySequence.Cut)
         self._add_action(
-            "clipboard", "Coller les pages copiées au point d'insertion (clic entre "
+            "clipboard", "Coller", "les pages copiées au point d'insertion (clic entre "
             "deux pages), sinon après la sélection ou à la fin  (Ctrl+V)",
-            actions.paste, key=QKeySequence.Paste)
+            actions.paste, QKeySequence.Paste)
         self.addSeparator()
-        self._add_action("ocr", "OCR du document", viewer.run_ocr, "OCR")
+        self._add_action("ocr", "OCR", "reconnaître le texte du document",
+                         viewer.run_ocr, shown=True)
         self.addSeparator()
         self._add_print()
         self._annotator.toolChanged.connect(self._refresh)
@@ -62,20 +66,20 @@ class ViewerToolBar(QToolBar):
         self._refresh()
 
     # ---------------------------------------------------------- éléments --
-    def _add_action(self, icon: str, tip: str, slot: Callable, label: str = "",
-                    key=None):
-        action = QAction(icons.icon(icon), label, self._viewer)
-        action.setToolTip(tip)
+    def _add_action(self, icon: str, name: str, tip: str, slot: Callable, *keys,
+                    shown: bool = False):
+        """Bouton simple. Son nom n'est écrit que si `shown` ; les lecteurs d'écran
+        l'annoncent toujours. Les raccourcis valent dès que le focus est quelque
+        part dans la visionneuse."""
+        action = QAction(icons.icon(icon), name, self._viewer)
+        action.setToolTip(f"{name} : {tip}")
         action.triggered.connect(lambda: slot())     # sans l'état « coché »
-        if key is not None:
-            self._bind(action, key)
-        self.addAction(action)
-
-    def _bind(self, action: QAction, key):
-        """Raccourci actif dès que le focus est quelque part dans la visionneuse."""
-        action.setShortcut(key)
+        action.setShortcuts([QKeySequence(key) for key in keys])
         action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
         self._viewer.addAction(action)
+        self.addAction(action)
+        self.widgetForAction(action).setToolButtonStyle(
+            Qt.ToolButtonTextBesideIcon if shown else Qt.ToolButtonIconOnly)
 
     def _add_menu(self, button: QToolButton, entries: Iterable[Tuple]) -> QMenu:
         """Menu d'un bouton, à ouvrir par sa flèche. Chaque entrée : icône,
@@ -87,9 +91,10 @@ class ViewerToolBar(QToolBar):
         button.setMenu(menu)
         return menu
 
-    def _add_menu_button(self, icon: str, tip: str, entries: Iterable[Tuple]):
+    def _add_menu_button(self, icon: str, name: str, tip: str, entries: Iterable[Tuple]):
         """Bouton sans action propre : un clic ouvre son menu."""
         button = QToolButton()
+        button.setText(name)
         button.setToolTip(tip)
         button.setIcon(icons.icon(icon))
         button.setToolButtonStyle(Qt.ToolButtonIconOnly)
@@ -108,11 +113,12 @@ class ViewerToolBar(QToolBar):
         return row
 
     @staticmethod
-    def _add_toggle(row: QHBoxLayout, tip: str) -> QToolButton:
+    def _add_toggle(row: QHBoxLayout, name: str, tip: str = "") -> QToolButton:
         button = QToolButton()
+        button.setText(name)                 # non affiché : pour les lecteurs d'écran
         button.setCheckable(True)
-        button.setIconSize(QSize(22, 22))
-        button.setToolTip(tip)
+        button.setIconSize(QSize(icons.SIZE, icons.SIZE))
+        button.setToolTip(f"{name} : {tip}" if tip else name)
         row.addWidget(button)
         return button
 
@@ -150,29 +156,26 @@ class ViewerToolBar(QToolBar):
 
     def _add_rotation(self):
         rotate = self._viewer.page_actions.rotate
-        self._add_menu_button("rotate-cw", "Pivoter", [
+        self._add_menu_button("rotate-cw", "Pivoter", "Pivoter les pages", [
             ("rotate-cw", "90° horaire (sélection/tout)", lambda: rotate(90)),
             ("rotate-ccw", "90° anti-horaire (sélection/tout)", lambda: rotate(270)),
             ("rotate-cw", "180° (sélection/tout)", lambda: rotate(180))])
 
     def _add_print(self):
         actions = self._viewer.page_actions
-        self._add_menu_button("printer", "Imprimer  (Ctrl+P)", [
+        self._add_menu_button("printer", "Imprimer", "Imprimer  (Ctrl+P)", [
             ("printer", "Imprimer… (sélection/tout)", actions.print_document),
             ("eye", "Aperçu avant impression…", actions.preview)])
-        action = QAction("Imprimer", self._viewer)
-        action.triggered.connect(lambda: actions.print_document())
-        self._bind(action, QKeySequence.Print)
 
     # ------------------------------------------------ outils d'annotation --
     def _add_tools(self):
         row = self._add_frame("ToolSwitch")
         self.pick_button = self._add_tool(
-            row, (tools.PICK,), "Reprendre une annotation : cliquez-la pour la "
+            row, (tools.PICK,), "Reprendre une annotation", "cliquez-la pour la "
             "sélectionner, glissez-la pour la déplacer, double-cliquez pour changer "
             "ses attributs, Suppr pour l'effacer.")
         select = self._add_tool(
-            row, (tools.TEXT_SELECT,), "Sélectionner du texte : glissez sur le texte "
+            row, (tools.TEXT_SELECT,), "Sélectionner du texte", "glissez sur le texte "
             "du document, puis Ctrl+C pour le copier ou clic droit pour le surligner "
             "(PDF texte ; un PDF image doit d'abord passer par l'OCR).")
         self._add_menu(select, [
@@ -181,20 +184,20 @@ class ViewerToolBar(QToolBar):
              lambda: self._annotator.highlight_text())])
         self._add_highlighter(row)
         self.text_button = self._add_tool(
-            row, (tools.TEXT,), "Texte : cliquez sur la page pour ajouter un texte, "
+            row, (tools.TEXT,), "Texte", "cliquez sur la page pour ajouter un texte, "
             "double-cliquez sur un texte existant pour le modifier (police, corps, "
             "couleur, fond), glissez-le pour le déplacer.")
         self._add_menu(self.text_button, [self._eraser("les textes ajoutés", "text")])
         self._add_pencil(row)
         self._add_tool(
-            row, (tools.CHECK,), "Cocher : cliquez une case de formulaire pour la "
+            row, (tools.CHECK,), "Cocher", "cliquez une case de formulaire pour la "
             "(dé)cocher. Sur une case imprimée (PDF image), le clic pose une coche ; "
             "glissez pour l'ajuster à la taille de la case.")
 
     def _add_highlighter(self, row: QHBoxLayout):
         group = tools.HIGHLIGHTERS
         button = self._add_tool(
-            row, group, "Surligner : glissez sur du texte (surlignage mot à mot) ou sur "
+            row, group, "Surligner", "glissez sur du texte (surlignage mot à mot) ou sur "
             "une image/zone (aplat de couleur). Flèche : mode marqueur, couleur, "
             "épaisseur.")
         menu = self._add_menu(button, [])
@@ -215,7 +218,7 @@ class ViewerToolBar(QToolBar):
 
     def _add_pencil(self, row: QHBoxLayout):
         group = tools.DRAWINGS
-        self._draw_button = self._add_tool(row, group, "")
+        self._draw_button = self._add_tool(row, group, "Dessiner", "")
         menu = self._add_menu(self._draw_button, [])
         self._add_choices(menu, group, "shape", [
             (label, shape, icons.icon(tools.ICONS[shape]))
@@ -231,9 +234,10 @@ class ViewerToolBar(QToolBar):
         icon, label, slot = self._eraser("les dessins", "draw")
         menu.addAction(icons.icon(icon), label, slot)
 
-    def _add_tool(self, row: QHBoxLayout, group: tuple, tip: str) -> QToolButton:
+    def _add_tool(self, row: QHBoxLayout, group: tuple, name: str, tip: str
+                  ) -> QToolButton:
         """Bouton d'un outil, ou d'un groupe dont le menu choisit le courant."""
-        button = self._add_toggle(row, tip)
+        button = self._add_toggle(row, name, tip)
         button.clicked.connect(lambda on: self._annotator.set_tool(
             self._settings.current(group) if on else None))
         self._tool_buttons.append((button, group))

@@ -1,38 +1,12 @@
-"""Annotations, texte des pages, cases à cocher."""
+"""Annotations et cases à cocher."""
 
 import unittest
 
 import pymupdf
 
-import support
-from support import (
-    FileCase, add_field, added_texts, make_encrypted, make_pdf, make_scan,
-)
+from support import FileCase, add_field, added_texts, make_pdf, make_scan
 
-from pdf_manager.core import annotations, forms, text_layer
-
-
-class SearchTest(FileCase):
-    def test_case_is_ignored(self):
-        found = text_layer.search_file(make_pdf(self.path("a.pdf")), "WORLD")
-        self.assertEqual(found["pages"], [1, 2, 3])
-
-    def test_scan_has_no_text(self):
-        found = text_layer.search_file(make_scan(self.path("a.pdf")), "contrat")
-        self.assertEqual((found["pages"], found["has_text"]), ([], False))
-
-    @support.known_defect("U7")
-    def test_words_split_over_two_lines(self):
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((72, 72), "le contrat de bail\ncommercial")
-            doc.save(self.path("a.pdf"))
-        found = text_layer.search_file(self.path("a.pdf"), "bail commercial")
-        self.assertEqual(found["pages"], [1])
-
-    @support.known_defect("U8")
-    def test_protected_document_is_not_called_a_scan(self):
-        found = text_layer.search_file(make_encrypted(self.path("a.pdf")), "x")
-        self.assertTrue(found.get("locked"))
+from pdf_manager.core import annotations, forms
 
 
 class AnnotationTest(FileCase):
@@ -152,41 +126,6 @@ class AnnotationTest(FileCase):
         self.assertIsNone(annotations.annot_style(self.doc, 0, 99999))
         self.assertFalse(annotations.set_annot_style(self.doc, 0, 99999, width=3))
         self.assertIsNone(annotations.update_text_box(self.doc, 0, 99999, "x"))
-
-
-class TextSelectionTest(FileCase):
-    def setUp(self):
-        super().setUp()
-        self.doc = pymupdf.open(make_pdf(self.path("a.pdf")))
-        self.addCleanup(self.doc.close)
-        self.word = self.doc[0].search_for("hello world")[0]
-        self.middle = (self.word.y0 + self.word.y1) / 2
-
-    def test_select_and_highlight(self):
-        start = (self.word.x0 + 1, self.middle)
-        stop = (self.word.x1 - 1, self.middle + 2)
-        found = text_layer.select(self.doc, 0, start, stop)
-        self.assertEqual(found["text"].strip(), "hello world")
-        self.assertEqual(len(found["rects"]), 1)
-        self.assertEqual(annotations.highlight_selection(self.doc, 0, start, stop), 1)
-
-    @support.known_defect("U18")
-    def test_drag_along_one_line_in_any_direction(self):
-        left, right = self.word.x0 + 1, self.word.x1 - 1
-        for x0, x1 in ((left, right), (right, left)):
-            for drift in (-3, 0, 3):
-                with self.subTest(x0=x0, drift=drift):
-                    found = text_layer.select(self.doc, 0, (x0, self.middle),
-                                                (x1, self.middle + drift))
-                    self.assertEqual(found["text"].strip(), "hello world")
-                    self.assertEqual(len(found["rects"]), 1)
-
-    def test_scan_has_nothing_to_select(self):
-        with pymupdf.open(make_scan(self.path("scan.pdf"))) as doc:
-            self.assertFalse(text_layer.exists(doc, 0))
-            self.assertEqual(text_layer.select(doc, 0, (50, 50), (400, 200)),
-                             {"text": "", "rects": []})
-            self.assertEqual(annotations.highlight_selection(doc, 0, (50, 50), (400, 200)), 0)
 
 
 class CheckboxTest(FileCase):

@@ -74,6 +74,8 @@ class ViewerTabs(QTabWidget):
     def _announce_active(self, _index: int):
         panel = self.currentWidget()
         self.activeChanged.emit(panel.session.path if panel else "")
+        if panel:
+            panel.focus_pages()
 
     # ------------------------------------------------- enregistrer, fermer --
     def save(self):
@@ -115,6 +117,15 @@ class ViewerTabs(QTabWidget):
             self.hide()
             self.emptied.emit(path)
         return True
+
+    def step(self, by: int):
+        """Passe à l'onglet suivant ou précédent, en boucle."""
+        if self.count():
+            self.setCurrentIndex((self.currentIndex() + by) % self.count())
+
+    def close_current(self):
+        if self.currentWidget():
+            self.close_panel(self.currentWidget())
 
     def close_path(self, path: str) -> bool:
         """Ferme ce document s'il est ouvert. Renvoie False si l'utilisateur

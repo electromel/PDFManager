@@ -11,10 +11,11 @@ connaît les pixels de l'écran.
 
 from __future__ import annotations
 
+import math
 from typing import Iterable, List, Optional
 
 import pymupdf
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QLabel, QScrollArea, QVBoxLayout, QWidget,
@@ -26,6 +27,15 @@ from .session import Session
 
 PAGE_WIDTH = 780                 # largeur d'une page à 100 %, en pixels
 _FRAME = 14                      # marges et bordure autour d'une page
+_MAX_PIXELS = 24_000_000         # par page, soit 96 Mo : fortement agrandie, une
+                                 # page est dessinée moins finement que l'écran
+
+
+def _rescale(position: int, old: int, new: int) -> int:
+    """Position dans une page dont le côté passe de `old` à `new`. Au-delà de la
+    page, l'écart avec son bord ne change pas."""
+    inside = min(max(position, 0), old)
+    return round(inside * new / max(1, old)) + position - inside
 
 
 class InsertGap(QWidget):
@@ -38,11 +48,14 @@ class InsertGap(QWidget):
         super().__init__()
         self.position = position             # insertion avant cette page
         self._chosen = self._target = self._hint = self._hover = False
-        self.setFixedSize(max(60, width), 18)
+        self.set_width(width)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(
             "Cliquer : définir le point d'insertion du collage (Ctrl+V). "
             "Déposer une page ici pour la déplacer.")
+
+    def set_width(self, width: int):
+        self.setFixedSize(max(60, width), 18)
 
     def set_chosen(self, chosen: bool):
         """Point d'insertion du collage."""
@@ -79,7 +92,7 @@ class InsertGap(QWidget):
         elif self._hint:
             color, width, dot = theme.MARK, 1, 2
         elif self._hover:
-            color, width, dot = theme.INK_FAINT, 1, 3
+            color, width, dot = theme.STEEL, 1, 3
         else:
             return
         painter = QPainter(self)
@@ -147,8 +160,7 @@ class PageView(QLabel):
     def __init__(self, index: int, sheet: "pymupdf.Rect", width: int):
         super().__init__()
         self.index = index
-        self.drawn = False
-        self.scale = width / max(1.0, sheet.width)      # pixels par point
+        self.drawn = False                              # à l'échelle actuelle
         self._sheet = sheet
         self._tool: Optional[str] = None
         self._pen: Optional[tools.Pen] = None
@@ -157,10 +169,24 @@ class PageView(QLabel):
         self._picked = None
         self._selected_text: List["pymupdf.Rect"] = []
         self.setAlignment(Qt.AlignCenter)
-        self.setMinimumSize(width + _FRAME, int(sheet.height * self.scale) + _FRAME)
+        self.set_width(width)
         self.set_selected(False)
 
     # ------------------------------------------------------- affichage --
+    def set_width(self, width: int):
+        """Largeur de la page à l'écran. Une image déjà dessinée est étirée, en
+        attendant la nouvelle."""
+        self.scale = width / max(1.0, self._sheet.width)        # pixels par point
+        height = int(self._sheet.height * self.scale)
+        self.setMinimumSize(width + _FRAME, height + _FRAME)
+        if self.drawn:
+            old = self.pixmap()
+            density = old.devicePixelRatio()
+            stretched = old.scaled(round(width * density), round(height * density))
+            stretched.setDevicePixelRatio(density)
+            self.setPixmap(stretched)
+            self.drawn = False
+
     def draw(self, pixmap: QPixmap):
         """Affiche l'image de la page ; une image nulle libère la mémoire."""
         self.drawn = not pixmap.isNull()
@@ -283,6 +309,7 @@ class ContinuousView(QScrollArea):
     strokeEnded = Signal(int, object)
     doubleClicked = Signal(int, object)
     menuRequested = Signal(int, object, object)
+    zoomRequested = Signal(float, object)    # crans de molette, point visé
 
     def __init__(self, session: Session):
         super().__init__()
@@ -293,13 +320,13 @@ class ContinuousView(QScrollArea):
         self._insert_point: Optional[int] = None
         self._tool = None, None                  # outil actif et son trait
         self._marks: dict = {}                   # page -> (cadre, texte sélectionné)
+        self._goal: Optional[int] = None         # page à montrer dès que possible
         self._column = _Column(self)
         self._column.pagesDropped.connect(self.pagesDropped)
         self._layout = QVBoxLayout(self._column)
         self._layout.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.setWidget(self._column)
         self.setWidgetResizable(True)
-        self.setFocusPolicy(Qt.ClickFocus)       # active les raccourcis de pages
         self._timer = QTimer(self, singleShot=True, interval=15)
         self._timer.timeout.connect(self._draw_visible)
         self.verticalScrollBar().valueChanged.connect(self._schedule)
@@ -307,13 +334,64 @@ class ContinuousView(QScrollArea):
         session.pageChanged.connect(self._redraw)
         self.rebuild()
 
-    # ------------------------------------------------------------ pages --
-    def set_zoom(self, zoom: float):
+    # ------------------------------------------------------------- zoom --
+    def set_zoom(self, zoom: float, spot: Optional[QPoint] = None):
+        """Change l'échelle. Ce qui se trouve au point `spot` de la vue y reste ; à
+        défaut, c'est la ligne en haut de la vue."""
+        spot = spot or QPoint(self.viewport().width() // 2, 0)
+        here = self._column.mapFrom(self.viewport(), spot)
+        view = min(self.page_views, key=lambda each: max(
+            each.y() - here.y(), here.y() - each.y() - each.height()))
+        before = view.geometry()
         self.zoom = zoom
-        self.rebuild()
+        for item in (*self._column.gaps, *self.page_views):
+            item.set_width(self._page_width())
+        self._settle()
+        self.horizontalScrollBar().setValue(view.x() - spot.x() + _rescale(
+            here.x() - before.x(), before.width(), view.width()))
+        self.verticalScrollBar().setValue(view.y() - spot.y() + _rescale(
+            here.y() - before.y(), before.height(), view.height()))
+        self._schedule()
+
+    def fit_zoom(self) -> float:
+        """Zoom auquel les pages occupent toute la largeur."""
+        margins = self._layout.contentsMargins()
+        free = (self.width() - self.verticalScrollBar().sizeHint().width()
+                - margins.left() - margins.right() - _FRAME)
+        return free / PAGE_WIDTH
 
     def _page_width(self) -> int:
         return int(PAGE_WIDTH * self.zoom)
+
+    def _settle(self):
+        """Applique tout de suite les nouvelles dimensions, ce que Qt remet à plus
+        tard."""
+        self._layout.activate()
+        super().event(QEvent(QEvent.LayoutRequest))
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            self.zoomRequested.emit(event.angleDelta().y() / 120,
+                                    event.position().toPoint())
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        """Début et Fin du document ; Qt s'occupe des autres touches."""
+        bar = self.verticalScrollBar()
+        if event.key() == Qt.Key_Home:
+            bar.setValue(bar.minimum())
+        elif event.key() == Qt.Key_End:
+            bar.setValue(bar.maximum())
+        else:
+            super().keyPressEvent(event)
+
+    # ------------------------------------------------------------ pages --
+    def reveal(self, index: int):
+        """Fait défiler jusqu'au début de cette page."""
+        self._goal = index
+        self._schedule()
 
     def rebuild(self):
         """Refait la colonne. Chaque page réserve sa place ; elle n'est dessinée
@@ -352,8 +430,10 @@ class ContinuousView(QScrollArea):
             self._draw(self.page_views[index])
 
     def _draw(self, view: PageView):
-        page = self._session.doc[view.index]
-        view.draw(QPixmap.fromImage(rendering.render(page, view.scale)))
+        finest = math.sqrt(_MAX_PIXELS / (view.width() * view.height()))
+        view.draw(QPixmap.fromImage(rendering.render(
+            self._session.doc[view.index], view.scale,
+            min(self.devicePixelRatioF(), finest))))
 
     def _schedule(self):
         """Demande le dessin des pages visibles, groupé : une fois pour plusieurs
@@ -362,9 +442,12 @@ class ContinuousView(QScrollArea):
             self._timer.start()
 
     def _draw_visible(self):
-        if self._session.doc.is_closed:
+        if self._session.doc.is_closed or not self.isVisible():
             return
-        self._layout.activate()
+        self._settle()
+        if self._goal is not None:
+            goal, self._goal = min(self._goal, len(self.page_views) - 1), None
+            self.verticalScrollBar().setValue(self.page_views[goal].y())
         height = max(1, self.viewport().height())
         top = self.verticalScrollBar().value()
         for view in self.page_views:
@@ -372,7 +455,7 @@ class ContinuousView(QScrollArea):
                     and view.y() <= top + 2 * height)
             if near and not view.drawn:
                 self._draw(view)
-            elif view.drawn and not near:
+            elif not near and not view.pixmap().isNull():
                 view.draw(QPixmap())
 
     def resizeEvent(self, event):
@@ -382,6 +465,13 @@ class ContinuousView(QScrollArea):
     def showEvent(self, event):
         super().showEvent(event)
         self._schedule()
+
+    def event(self, event):
+        if event.type() == QEvent.DevicePixelRatioChange:    # autre écran
+            for view in self.page_views:
+                view.drawn = False
+            self._schedule()
+        return super().event(event)
 
     # ------------------------------------------- sélection et déplacement --
     def set_selected(self, indices: List[int]):
@@ -398,7 +488,8 @@ class ContinuousView(QScrollArea):
         """Emporte la sélection si la page en fait partie, sinon elle seule."""
         picture = self.page_views[index].pixmap()
         if not picture.isNull():
-            picture = picture.scaledToWidth(min(160, picture.width()),
+            width = round(160 * picture.devicePixelRatio())
+            picture = picture.scaledToWidth(min(width, picture.width()),
                                             Qt.SmoothTransformation)
         page_drag.start(self, self._selected if index in self._selected else [index],
                         picture)
