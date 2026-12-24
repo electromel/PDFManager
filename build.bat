@@ -1,68 +1,69 @@
 @echo off
 REM ===================================================================
-REM  build.bat - Generation de l'executable autonome (variante Tesseract)
-REM  Pre-requis : copier Tesseract-OCR dans le dossier tesseract\
+REM  build.bat - Generation de l'executable autonome de PDF Manager
+REM
+REM    build.bat         double-clic : attend une touche a la fin
+REM    build.bat auto    sans pause (lancement automatique)
+REM
+REM  Pre-requis : Python 3.10+, Tesseract-OCR copie dans tesseract\
 REM  Sortie     : dist\PDFManager\PDFManager.exe
+REM
+REM  L'executable n'est livre que si les tests passent, puis si
+REM  l'executable lui-meme reussit son autotest.
 REM ===================================================================
 setlocal
 cd /d "%~dp0"
+set "AUTO=%~1"
 
 REM Sortie toujours dans le dossier du depot principal (meme depuis un worktree)
 set "OUTDIR=C:\Users\reyna\OneDrive\Documents\Claude\PDFManager\dist"
-set "WORKDIR=%TEMP%\GPDF_build"
 REM PyInstaller genere d'abord dans un dossier LOCAL (hors OneDrive) : ecrire
 REM directement dans dist\ (synchronise) peut produire un exe incomplet
-REM (ex. base_library.zip manquant -> "Failed to start embedded python
+REM (base_library.zip manquant -> "Failed to start embedded python
 REM interpreter!"). La sortie est ensuite copiee vers dist\ via robocopy.
+set "WORKDIR=%TEMP%\GPDF_build"
 set "STAGEDIR=%TEMP%\GPDF_dist"
-
-REM Ferme une eventuelle instance en cours (sinon le .exe est verrouille)
-taskkill /IM PDFManager.exe /F >nul 2>&1
+set "REPORT=%TEMP%\GPDF_autotest.txt"
+set "PY=.venv\Scripts\python.exe"
+REM Chemin complet : lance depuis Git Bash, "find" designerait l'outil Unix.
+set "FIND=%SystemRoot%\System32\find.exe"
 
 if not exist "tesseract\tesseract.exe" goto no_tess
-if not exist "tessdata" mkdir "tessdata"
-
-REM --- Anglais (requis) ---
-if not exist "tessdata\eng.traineddata" if exist "tesseract\tessdata\eng.traineddata" copy /Y "tesseract\tessdata\eng.traineddata" "tessdata\eng.traineddata" >nul
-if not exist "tessdata\eng.traineddata" if exist "C:\Program Files\Tesseract-OCR\tessdata\eng.traineddata" copy /Y "C:\Program Files\Tesseract-OCR\tessdata\eng.traineddata" "tessdata\eng.traineddata" >nul
-if not exist "tessdata\eng.traineddata" powershell -NoProfile -Command "try { Invoke-WebRequest -UserAgent 'Mozilla/5.0' -Uri 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/eng.traineddata' -OutFile 'tessdata\eng.traineddata' } catch {}"
-
-REM --- Francais (recommande) ---
-if not exist "tessdata\fra.traineddata" if exist "tesseract\tessdata\fra.traineddata" copy /Y "tesseract\tessdata\fra.traineddata" "tessdata\fra.traineddata" >nul
-if not exist "tessdata\fra.traineddata" if exist "C:\Program Files\Tesseract-OCR\tessdata\fra.traineddata" copy /Y "C:\Program Files\Tesseract-OCR\tessdata\fra.traineddata" "tessdata\fra.traineddata" >nul
-if not exist "tessdata\fra.traineddata" powershell -NoProfile -Command "try { Invoke-WebRequest -UserAgent 'Mozilla/5.0' -Uri 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/fra.traineddata' -OutFile 'tessdata\fra.traineddata' } catch {}"
+for %%L in (eng fra) do call :model %%L
+if not exist "tessdata\eng.traineddata" goto no_model
 
 echo.
-echo [1/4] Creation d'un environnement Python isole neuf...
-REM On repart TOUJOURS d'un .venv propre : un venv copie/deplace a des
-REM lanceurs (pip.exe, etc.) avec des chemins absolus casses.
-if exist ".venv" rmdir /S /Q ".venv"
-if exist ".venv" timeout /t 1 >nul
-if exist ".venv" rmdir /S /Q ".venv"
-python -m venv .venv
-if errorlevel 1 goto no_python
-call ".venv\Scripts\activate.bat"
+echo [1/5] Environnement Python...
+call "%~dp0env.bat"
+if errorlevel 1 goto failed
 
 echo.
-echo [2/4] Installation des dependances...
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-if errorlevel 1 goto err_deps
+echo [2/5] Tests...
+"%PY%" tests\run.py
+if errorlevel 1 goto err_tests
 
 echo.
-echo [3/4] Generation de l'executable avec PyInstaller (dossier local)...
+echo [3/5] Generation de l'executable (dossier local)...
 if exist "%STAGEDIR%\PDFManager" rmdir /S /Q "%STAGEDIR%\PDFManager" >nul 2>&1
 REM Date de build affichee dans la barre de titre (fichier genere, non versionne)
 powershell -NoProfile -Command "'BUILD_DATE = \"' + (Get-Date -Format 'dd/MM/yyyy HH:mm') + '\"' | Set-Content -Encoding ASCII 'pdf_manager\_build_info.py'"
-pyinstaller "%CD%\run.py" --name PDFManager --onedir --windowed --noconfirm --clean --icon "%CD%\assets\app_icon.ico" --distpath "%STAGEDIR%" --workpath "%WORKDIR%" --specpath "%WORKDIR%" --add-data "%CD%\tesseract;tesseract" --add-data "%CD%\tessdata;tessdata" --add-data "%CD%\assets;assets" --collect-all PySide6 --collect-submodules fitz
+"%PY%" -m PyInstaller PDFManager.spec --noconfirm --clean --log-level WARN --distpath "%STAGEDIR%" --workpath "%WORKDIR%"
 if errorlevel 1 goto err_build
-
-REM Verification du fichier critique avant copie.
 if not exist "%STAGEDIR%\PDFManager\_internal\base_library.zip" goto err_incomplete
 
 echo.
-echo [4/4] Copie vers dist\PDFManager (robocopy, avec re-essais)...
-robocopy "%STAGEDIR%\PDFManager" "%OUTDIR%\PDFManager" /MIR /R:5 /W:2 /NFL /NDL /NJH >nul
+echo [4/5] Autotest de l'executable...
+if exist "%REPORT%" del "%REPORT%"
+start "" /wait "%STAGEDIR%\PDFManager\PDFManager.exe" --autotest "%REPORT%"
+set "RESULT=%ERRORLEVEL%"
+if exist "%REPORT%" type "%REPORT%"
+if not "%RESULT%"=="0" goto err_autotest
+
+echo.
+echo [5/5] Copie vers dist\PDFManager...
+call :close_app
+if errorlevel 1 goto err_running
+robocopy "%STAGEDIR%\PDFManager" "%OUTDIR%\PDFManager" /MIR /R:5 /W:2 /NFL /NDL /NJH /NP >nul
 REM robocopy : code retour inferieur a 8 = succes.
 if errorlevel 8 goto err_copy
 if not exist "%OUTDIR%\PDFManager\_internal\base_library.zip" goto err_copy
@@ -72,41 +73,71 @@ echo Termine.
 echo Executable : %OUTDIR%\PDFManager\PDFManager.exe
 echo Lancement par double-clic, sans installation.
 echo.
-pause
+if /I not "%AUTO%"=="auto" pause
 exit /b 0
 
+REM ------------------------------------------------------------ outils --
+:model
+REM Modele de langue : copie depuis Tesseract, sinon telechargement.
+if exist "tessdata\%1.traineddata" exit /b 0
+if not exist "tessdata" mkdir "tessdata"
+for %%D in ("tesseract\tessdata" "C:\Program Files\Tesseract-OCR\tessdata") do if not exist "tessdata\%1.traineddata" if exist "%%~D\%1.traineddata" copy /Y "%%~D\%1.traineddata" "tessdata\%1.traineddata" >nul
+if exist "tessdata\%1.traineddata" exit /b 0
+powershell -NoProfile -Command "try { Invoke-WebRequest -UserAgent 'Mozilla/5.0' -Uri 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/%1.traineddata' -OutFile 'tessdata\%1.traineddata' } catch {}"
+exit /b 0
+
+:close_app
+REM Fermeture demandee normalement, jamais forcee : PDF Manager propose alors
+REM d'enregistrer les documents modifies. Attente maximale : deux minutes.
+tasklist /FI "IMAGENAME eq PDFManager.exe" /NH 2>nul | "%FIND%" /I "PDFManager.exe" >nul || exit /b 0
+echo PDF Manager est ouvert : fermeture demandee.
+echo S'il vous pose une question, repondez-y : la copie attend.
+taskkill /IM PDFManager.exe >nul 2>&1
+for /L %%N in (1,1,60) do (
+    tasklist /FI "IMAGENAME eq PDFManager.exe" /NH 2>nul | "%FIND%" /I "PDFManager.exe" >nul || exit /b 0
+    ping -n 3 127.0.0.1 >nul
+)
+exit /b 1
+
+REM ------------------------------------------------------------ erreurs --
 :no_tess
 echo ERREUR : tesseract\tesseract.exe introuvable.
 echo Copiez le contenu de Tesseract-OCR dans le dossier tesseract\ puis relancez.
-echo Voir tesseract\PLACEZ_TESSERACT_ICI.txt
-pause
-exit /b 1
+echo Voir README.md, section "Tesseract".
+goto failed
 
-:no_python
-echo ERREUR : Python introuvable. Installez Python 3.10+ et relancez.
-pause
-exit /b 1
+:no_model
+echo ERREUR : modele de langue tessdata\eng.traineddata introuvable.
+goto failed
 
-:err_deps
-echo ERREUR lors de l'installation des dependances.
-pause
-exit /b 1
+:err_tests
+echo ERREUR : des tests echouent, l'executable n'est pas genere.
+goto failed
 
 :err_build
 echo ERREUR lors de la generation PyInstaller.
-echo Astuce : fermez l'application si elle est ouverte, puis relancez build.bat.
-pause
-exit /b 1
+goto failed
 
 :err_incomplete
 echo ERREUR : sortie PyInstaller incomplete (base_library.zip manquant).
 echo Relancez build.bat ; si cela persiste, verifiez l'antivirus.
-pause
-exit /b 1
+goto failed
+
+:err_autotest
+echo ERREUR : l'executable genere ne passe pas son autotest.
+echo La version presente dans dist\ n'a pas ete remplacee.
+goto failed
+
+:err_running
+echo ERREUR : PDF Manager est toujours ouvert. Fermez-le puis relancez build.bat.
+goto failed
 
 :err_copy
 echo ERREUR lors de la copie vers dist\PDFManager.
 echo Fermez l'application si elle est ouverte, mettez OneDrive en pause,
 echo puis relancez build.bat.
-pause
+goto failed
+
+:failed
+if /I not "%AUTO%"=="auto" pause
 exit /b 1

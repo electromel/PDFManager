@@ -1,2 +1,4 @@
-# Auto detect text files and perform LF normalization
+# Fins de ligne normalisées dans le dépôt
 * text=auto
+# cmd.exe exige des fins de ligne Windows
+*.bat text eol=crlf

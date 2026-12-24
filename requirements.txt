@@ -1,13 +1,27 @@
-# Interface graphique
-PySide6>=6.6
+# Versions figées, dépendances indirectes comprises : un même dépôt produit
+# toujours le même exécutable.
+#
+# Pour mettre à jour : changer une version, lancer « python tests\run.py »,
+# puis build.bat (qui recrée l'environnement dès que ce fichier change).
 
-# Lecture / rendu / fusion / découpe / compression des PDF (autonome)
-PyMuPDF>=1.24
+# Interface graphique (QtCore, QtGui, QtWidgets, QtSvg, QtPrintSupport)
+PySide6_Essentials==6.12.0
+shiboken6==6.12.0
 
-# Pont Python vers le moteur Tesseract (le binaire est embarqué, voir README)
-pytesseract>=0.3.10
-langdetect>=1.0.9
-Pillow>=10.0
+# Lecture, rendu et modification des PDF
+PyMuPDF==1.28.2
 
-# Outil de génération de l'exécutable
-pyinstaller>=6.0
+# OCR : pont vers tesseract.exe (embarqué, voir README) et détection de langue
+pytesseract==0.3.13
+Pillow==12.3.0
+packaging==26.4
+langdetect==1.0.9
+six==1.17.0
+
+# Génération de l'exécutable
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+setuptools==84.2.1

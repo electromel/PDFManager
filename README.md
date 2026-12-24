@@ -240,8 +240,21 @@ Pré-requis de build : **Python 3.10+** (uniquement pour fabriquer l'exe ; pas
 nécessaire pour l'utilisateur final).
 
 1. Vérifiez que `tesseract\tesseract.exe` est présent (étape 2).
-2. Double-cliquez sur **`build.bat`**.
+2. Double-cliquez sur **`build.bat`** (ou `build.bat auto` pour un lancement
+   sans pause).
 3. Résultat : `dist\PDFManager\PDFManager.exe`.
+
+Le script enchaîne cinq étapes et s'arrête à la première qui échoue, sans
+toucher à la version déjà présente dans `dist\` :
+
+1. **environnement** `.venv`, recréé seulement si `requirements.txt` a changé
+   (toutes les versions y sont figées, dépendances indirectes comprises) ;
+2. **tests** de l'application ;
+3. **génération** par PyInstaller, selon la recette `PDFManager.spec` ;
+4. **autotest de l'exécutable** produit (`PDFManager.exe --autotest`) :
+   document, optimisation, OCR, fenêtre et impression ;
+5. **copie** vers `dist\`. Si PDF Manager est ouvert, sa fermeture est demandée
+   normalement : il propose d'enregistrer les documents modifiés.
 
 Copiez tout le dossier `dist\PDFManager` où vous voulez : lancement par
 double-clic, **sans installation**.
@@ -253,11 +266,18 @@ double-clic, **sans installation**.
 Double-cliquez sur **`lancer_sans_build.bat`** (nécessite `tesseract\` rempli ou
 Tesseract installé sur le PC).
 
-Pour lancer les tests automatisés (sans interface) :
+Tests automatisés, une quinzaine de secondes, sans fenêtre à l'écran :
 
 ```
-python -m unittest discover tests
+.venv\Scripts\python tests\run.py                 toute la suite
+.venv\Scripts\python tests\run.py viewer ocr      seulement ces modules
+.venv\Scripts\python tests\run.py --couverture    avec les lignes exécutées
 ```
+
+Les tests travaillent dans des dossiers temporaires et sur des PDF qu'ils
+fabriquent. Un défaut relevé mais pas encore corrigé y figure sous la forme
+`@known_defect("D4")` : le test décrit le comportement voulu, et la suite
+signale le jour où il est atteint.
 
 ---
 
@@ -283,23 +303,29 @@ menu **« Ouvrir avec »** de Windows dès qu'on le lui a désigné une fois.
 ```
 PDFManager/
 ├─ run.py
-├─ build.bat                Génère l'exe (embarque tesseract\ et tessdata\)
-├─ telecharger_langues.bat  Récupère eng + fra dans tesseract\tessdata\
+├─ build.bat                Tests, génération de l'exe, autotest, copie
+├─ env.bat                  Prépare .venv (appelé par les deux autres)
 ├─ lancer_sans_build.bat
-├─ requirements.txt
+├─ PDFManager.spec          Recette PyInstaller : ce qui est embarqué
+├─ requirements.txt         Versions figées
+├─ telecharger_langues.bat  Récupère eng + fra dans tesseract\tessdata\
 ├─ README.md
 ├─ tesseract\               <-- y copier Tesseract-OCR (étape 2)
-├─ tessdata\                Dossier de repli (langues)
+├─ tessdata\                Modèles de langue embarqués
+├─ tests\                   Tests automatisés (run.py les lance)
 └─ pdf_manager\
    ├─ main.py
    ├─ library.py    Bibliothèque + sélection + fusion + OCR + optimisation
    ├─ viewer.py     Visionneuse + outils d'annotation (reprise, sélection de
    │                texte, surligneur, texte, dessin, cases à cocher)
+   ├─ document.py   Ouverture et enregistrement d'un document en mémoire
+   ├─ files.py      Écriture sûre des fichiers de l'utilisateur
    ├─ pdf_ops.py    Opérations PDF (rendu, fusion, découpe, compression,
    │                annotations, sélection de texte, cases à cocher)
    ├─ optimize.py   Contrôle, réparation, nettoyage et compression
    ├─ printing.py   Impression (rendu des pages vers une imprimante Qt)
    ├─ ocr.py        OCR Tesseract (langues writable, couche texte maison)
+   ├─ selftest.py   Autotest de l'exécutable
    └─ flowlayout.py Galerie
 ```
 

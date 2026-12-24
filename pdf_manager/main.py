@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import List
+from typing import List, Optional
 
 
 def _app_icon_path() -> str:
@@ -88,26 +88,37 @@ def _install_excepthook() -> None:
     sys.excepthook = hook
 
 
-def main() -> int:
-    from PySide6.QtWidgets import QApplication
-    from .library import LibraryWindow
+def configure(app) -> None:
+    """Règle l'application : nom, icône, thème clair."""
+    from PySide6.QtGui import QIcon
     from .theme import APP_QSS
 
-    _install_excepthook()
-    app = QApplication(sys.argv)
     app.setApplicationName("PDF Manager")
     icon_path = _app_icon_path()
     if os.path.isfile(icon_path):
-        from PySide6.QtGui import QIcon
         app.setWindowIcon(QIcon(icon_path))
     # Style neutre + palette claire : rendu identique quel que soit le mode
     # (clair/sombre) de Windows.
     app.setStyle("Fusion")
     app.setPalette(_light_palette())
     app.setStyleSheet(APP_QSS)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--autotest"]:
+        from .selftest import run
+        return run(argv[1] if len(argv) > 1 else "")
+
+    from PySide6.QtWidgets import QApplication
+    from .library import LibraryWindow
+
+    _install_excepthook()
+    app = QApplication(sys.argv)
+    configure(app)
     win = LibraryWindow()
     win.show()
-    startup = _pdf_args(sys.argv[1:])
+    startup = _pdf_args(argv)
     if startup:
         win.open_files(startup)
     return app.exec()
