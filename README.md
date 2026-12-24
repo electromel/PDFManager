@@ -307,7 +307,10 @@ Elle n'écrit que dans vos dossiers, à votre demande, et dans
   contenu des documents (deux fichiers de 500 Ko au plus). Le bouton
   **« À propos »** (`F1`) l'ouvre ;
 - `memoire.json` : place de la fenêtre, et chemins des documents de la dernière liste ;
-- `tessdata` : modèles de langue téléchargés.
+- `tessdata` : modèles de langue téléchargés ;
+- `plantage.log`, `fenetre.lock` et `demandes` : fichiers de service, vides dès qu'ils
+  ont servi (détail d'un plantage avant sa copie dans le journal, documents confiés
+  par « Ouvrir avec » à la fenêtre déjà ouverte).
 
 Vous pouvez supprimer ce dossier : l'application repart comme au premier démarrage,
 et aucun document n'est touché.
