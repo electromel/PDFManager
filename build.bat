@@ -29,13 +29,14 @@ REM Chemin complet : lance depuis Git Bash, "find" designerait l'outil Unix.
 set "FIND=%SystemRoot%\System32\find.exe"
 
 if not exist "tesseract\tesseract.exe" goto no_tess
-for %%L in (eng fra) do call :model %%L
-if not exist "tessdata\eng.traineddata" goto no_model
 
 echo.
-echo [1/5] Environnement Python...
+echo [1/5] Environnement Python et modeles de langue...
 call "%~dp0env.bat"
 if errorlevel 1 goto failed
+REM Telecharges s'ils manquent, et controles.
+"%PY%" -m pdf_manager.core.languages tessdata eng fra
+if errorlevel 1 goto no_model
 
 echo.
 echo [2/5] Tests...
@@ -77,15 +78,6 @@ if /I not "%AUTO%"=="auto" pause
 exit /b 0
 
 REM ------------------------------------------------------------ outils --
-:model
-REM Modele de langue : copie depuis Tesseract, sinon telechargement.
-if exist "tessdata\%1.traineddata" exit /b 0
-if not exist "tessdata" mkdir "tessdata"
-for %%D in ("tesseract\tessdata" "C:\Program Files\Tesseract-OCR\tessdata") do if not exist "tessdata\%1.traineddata" if exist "%%~D\%1.traineddata" copy /Y "%%~D\%1.traineddata" "tessdata\%1.traineddata" >nul
-if exist "tessdata\%1.traineddata" exit /b 0
-powershell -NoProfile -Command "try { Invoke-WebRequest -UserAgent 'Mozilla/5.0' -Uri 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/%1.traineddata' -OutFile 'tessdata\%1.traineddata' } catch {}"
-exit /b 0
-
 :close_app
 REM Fermeture demandee normalement, jamais forcee : PDF Manager propose alors
 REM d'enregistrer les documents modifies. Attente maximale : deux minutes.
@@ -107,7 +99,8 @@ echo Voir README.md, section "Tesseract".
 goto failed
 
 :no_model
-echo ERREUR : modele de langue tessdata\eng.traineddata introuvable.
+echo ERREUR : modeles de langue absents de tessdata\, et non telecharges.
+echo Verifiez la connexion a Internet, puis relancez build.bat.
 goto failed
 
 :err_tests

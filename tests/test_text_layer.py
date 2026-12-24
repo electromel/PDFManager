@@ -65,7 +65,6 @@ class SelectionTest(FileCase):
 
     def test_scan_has_nothing_to_select(self):
         with pymupdf.open(make_scan(self.path("scan.pdf"))) as doc:
-            self.assertFalse(text_layer.exists(doc, 0))
             self.assertEqual(text_layer.lines(doc[0]), [])
             self.assertEqual(text_layer.select([], (50, 50), (400, 200)),
                              {"text": "", "rects": []})

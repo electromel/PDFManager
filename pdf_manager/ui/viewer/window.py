@@ -218,10 +218,14 @@ class ViewerWindow(QMainWindow):
         if result["status"] != "done":
             dialogs.fail(self, "Erreur OCR", f"Échec de l'OCR :\n{result['error']}")
             return
-        self.session.replace(result["data"])
-        self._show_message(
-            f"Texte reconnu (langue : {result['language']}). Enregistrez le document "
-            "pour le conserver (Ctrl+S).")
+        if result["words"]:
+            self.session.replace(result["data"])
+            language = result["language"] and f" ({result['language']})"
+            self._show_message(f"Texte reconnu sur {result['pages']} page(s){language}. "
+                               "Enregistrez le document pour le conserver (Ctrl+S).")
+        remark = ocr.remark(result)
+        if remark:
+            dialogs.inform(self, "OCR", remark[0].upper() + remark[1:])
 
     def closeEvent(self, event):
         self.session.close()

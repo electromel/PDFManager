@@ -1,8 +1,10 @@
-Ce dossier contient les modèles de langue de Tesseract (.traineddata).
+Ce dossier contient les modèles de langue de Tesseract (.traineddata) livrés
+avec l'application.
 
-Langues par défaut : eng (anglais) et fra (français).
-Lancez "telecharger_langues.bat" pour les récupérer automatiquement,
-ou build.bat le fera si elles sont absentes.
+Par défaut : eng (anglais) et fra (français), que build.bat télécharge s'ils
+manquent. Pour en livrer d'autres, lancez avant la compilation, par exemple :
 
-Les autres langues sont téléchargées automatiquement par l'application au
-moment où un document dans cette langue est détecté.
+    telecharger_langues.bat deu ita
+
+Les langues qui ne sont pas livrées sont téléchargées par l'application, au
+moment où elle rencontre un document dans cette langue.

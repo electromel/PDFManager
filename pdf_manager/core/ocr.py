@@ -1,356 +1,261 @@
 """
 ocr.py
 ======
-Reconnaissance de texte par **Tesseract**, dont le moteur (tesseract.exe) est
-livré avec l'application. Les images de pages lui sont transmises par son entrée
-standard : aucune copie d'un document n'est écrite sur le disque.
+Reconnaissance de texte par Tesseract, livré avec l'application.
 
-Robustesse :
-- Les modèles de langue sont gérés dans un dossier ACCESSIBLE EN ÉCRITURE
-  (sous %LOCALAPPDATA%). Au besoin, eng/fra y sont copiés depuis l'installation
-  Tesseract trouvée, ou téléchargés depuis le dépôt officiel tessdata_fast.
-- La couche de texte cherchable est construite par l'application (via PyMuPDF)
-  à partir des positions de mots renvoyées par Tesseract : aucune dépendance à
-  pdf.ttf ni aux fichiers configs d'une installation complète.
+Les pages sont lues plusieurs à la fois, chacune par son propre moteur. Leur
+image passe par l'entrée standard : aucune copie d'un document n'est écrite sur
+le disque. Le texte lu est ensuite posé sur la page par `ocr_layer.py`.
 
-API : `is_available()` et `recognise()`.
+API : `is_available()`, `recognise()` et `remark()`.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
-import urllib.request
-from typing import Callable, List, Optional
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
+from typing import Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from xml.etree import ElementTree
 
 import pymupdf
 
-from . import files
-
-DEFAULT_LANGS = ["eng", "fra"]
+from . import files, languages
+from .ocr_layer import Layer, Line
 
 MISSING_ENGINE = ("Moteur Tesseract introuvable. Placez-le dans le dossier "
                   "« tesseract » (voir README) ou installez Tesseract-OCR.")
 
-_TESSDATA_URLS = [
-    "https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main/{lang}.traineddata",
-    "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/{lang}.traineddata",
-    "https://github.com/tesseract-ocr/tessdata_fast/raw/main/{lang}.traineddata",
-]
-
-_LANGDETECT_TO_TESS = {
-    "en": "eng", "fr": "fra", "de": "deu", "es": "spa", "it": "ita",
-    "pt": "por", "nl": "nld", "ca": "cat", "ro": "ron", "id": "ind",
-    "vi": "vie", "tr": "tur", "pl": "pol", "cs": "ces", "sk": "slk",
-    "hu": "hun", "da": "dan", "sv": "swe", "no": "nor", "nb": "nor",
-    "fi": "fin", "hr": "hrv", "sl": "slv", "et": "est", "lt": "lit",
-    "lv": "lav", "ru": "rus", "uk": "ukr", "bg": "bul", "el": "ell",
-    "ar": "ara", "fa": "fas", "ur": "urd", "hi": "hin", "th": "tha",
-    "ja": "jpn", "ko": "kor", "zh-cn": "chi_sim", "zh-tw": "chi_tra",
-}
+_ZOOM = 2.5                              # 180 points par pouce : plus n'apporte rien
+_MAX_PIXELS = 40_000_000                 # un plan A0 est lu un peu moins finement
+_ENGINES = max(1, min(8, (os.cpu_count() or 2) // 2))    # moteurs en même temps
+_SAMPLE = 3                              # pages lues pour trouver la langue
+_SURE = 30                               # sur 100 : en dessous, le mot est écarté
+_WELL_READ = 60                          # sur 100 : en dessous, essayer d'autres sens
 
 
-# --------------------------------------------------------------------------- #
-#  Localisation du moteur Tesseract
-# --------------------------------------------------------------------------- #
-def _find_tesseract() -> Optional[str]:
-    """Chemin de l'exécutable tesseract (embarqué, installé, ou dans le PATH)."""
-    root = files.app_folder()
-    candidates = [
-        os.path.join(root, "tesseract", "tesseract.exe"),
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-    ]
-    for c in candidates:
-        if os.path.isfile(c):
-            return c
+def find_engine() -> Optional[str]:
+    """Chemin de tesseract.exe : celui livré avec l'application, sinon celui qui
+    est installé sur le poste."""
+    for path in (os.path.join(files.app_folder(), "tesseract", "tesseract.exe"),
+                 r"C:\Program Files\Tesseract-OCR\tesseract.exe"):
+        if os.path.isfile(path):
+            return path
     return shutil.which("tesseract")
 
 
 def is_available() -> bool:
-    return _find_tesseract() is not None
+    return find_engine() is not None
 
 
 # --------------------------------------------------------------------------- #
-#  Dossier de langues accessible en écriture
+#  Pages à lire
 # --------------------------------------------------------------------------- #
-def _has_models(d: Optional[str]) -> bool:
-    try:
-        return bool(d) and os.path.isdir(d) and any(
-            f.endswith(".traineddata") for f in os.listdir(d)
-        )
-    except OSError:
-        return False
+def _printed_words(page: "pymupdf.Page") -> List["pymupdf.Rect"]:
+    """Emplacement des mots déjà présents dans la page, hors annotations."""
+    content = page.get_displaylist(annots=False).get_textpage(0)
+    return [pymupdf.Rect(word[:4]) for word in pymupdf.TextPage(content).extractWORDS()]
 
 
-def _valid_model(path: str) -> bool:
-    """Un .traineddata valide pèse au moins ~100 Ko (évite les fichiers vides,
-    partiels ou les espaces réservés OneDrive non synchronisés)."""
-    try:
-        return os.path.isfile(path) and os.path.getsize(path) > 100000
-    except OSError:
-        return False
+def _is_unread(page: "pymupdf.Page") -> bool:
+    """La page porte-t-elle du texte qui n'existe qu'en image ? C'est le cas si elle
+    n'a aucun mot, ou si c'est un scan auquel on a seulement ajouté un tampon ou un
+    numéro. Un scan qui a déjà du texte invisible est passé par un OCR."""
+    if not _printed_words(page):
+        return True
+    images = sum(abs(pymupdf.Rect(image["bbox"])) for image in page.get_image_info())
+    return images > abs(page.rect) / 2 and not any(
+        span["type"] == 3 for span in page.get_texttrace())
 
 
-def _work_tessdata() -> str:
-    """Dossier tessdata persistant et accessible en écriture."""
-    d = os.path.join(files.data_folder(), "tessdata")
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _source_tessdatas(tess_cmd: Optional[str]) -> List[str]:
-    """Dossiers tessdata existants où piocher des modèles déjà présents."""
-    dirs: List[str] = []
-    if tess_cmd:
-        dirs.append(os.path.join(os.path.dirname(tess_cmd), "tessdata"))
-    dirs.append(os.path.join(files.app_folder(), "tessdata"))
-    env = os.environ.get("TESSDATA_PREFIX")
-    if env:
-        dirs.append(env)
-        dirs.append(os.path.join(env, "tessdata"))
-    dirs += [
-        r"C:\Program Files\Tesseract-OCR\tessdata",
-        r"C:\Program Files (x86)\Tesseract-OCR\tessdata",
-    ]
-    # dédoublonne en conservant l'ordre
-    seen, out = set(), []
-    for d in dirs:
-        if d and d not in seen:
-            seen.add(d); out.append(d)
-    return out
-
-
-def _download_lang(lang: str, dest_dir: str,
-                   progress: Optional[Callable] = None) -> bool:
-    target = os.path.join(dest_dir, f"{lang}.traineddata")
-    if progress:
-        progress(0.0, f"Téléchargement du modèle « {lang} »…")
-    for url in _TESSDATA_URLS:
-        try:
-            req = urllib.request.Request(
-                url.format(lang=lang), headers={"User-Agent": "Mozilla/5.0"}
-            )
-            with urllib.request.urlopen(req, timeout=120) as r, open(target, "wb") as f:
-                shutil.copyfileobj(r, f)
-            if os.path.getsize(target) > 300000:
-                return True
-        except Exception:
-            continue
-    if os.path.isfile(target):
-        try:
-            os.remove(target)
-        except OSError:
-            pass
-    return False
-
-
-def _prepare_langs(tess_cmd: Optional[str], langs: List[str],
-                   progress: Optional[Callable] = None,
-                   download: bool = True) -> str:
-    """S'assure que chaque langue demandée est disponible dans le dossier de
-    travail (copie depuis une install existante, sinon téléchargement).
-    Renvoie le dossier tessdata de travail."""
-    work = _work_tessdata()
-    sources = [d for d in _source_tessdatas(tess_cmd) if _has_models(d)]
-    for lang in langs:
-        tgt = os.path.join(work, f"{lang}.traineddata")
-
-        # Cherche un modèle VALIDE dans une source (priorité au modèle embarqué).
-        src_model = None
-        for s in sources:
-            sp = os.path.join(s, f"{lang}.traineddata")
-            if _valid_model(sp):
-                src_model = sp
-                break
-
-        if src_model:
-            # (Re)copie si la cible est absente OU de taille differente :
-            # cela remplace tout fichier local invalide/corrompu.
-            try:
-                need = (not os.path.isfile(tgt)) or \
-                    os.path.getsize(tgt) != os.path.getsize(src_model)
-            except OSError:
-                need = True
-            if need:
-                try:
-                    if os.path.isfile(tgt):
-                        os.remove(tgt)
-                    shutil.copyfile(src_model, tgt)
-                except OSError:
-                    pass
-            continue
-
-        # Pas de source valide : si la cible est deja bonne on garde, sinon
-        # on supprime un eventuel fichier invalide puis on telecharge.
-        if _valid_model(tgt):
-            continue
-        if os.path.isfile(tgt):
-            try:
-                os.remove(tgt)
-            except OSError:
-                pass
-        if download:
-            _download_lang(lang, work, progress)
-    return work
-
-
-def _available(work: str, langs: List[str]) -> List[str]:
-    """Sous-ensemble des langues réellement présentes dans le dossier work."""
-    return [l for l in langs if _valid_model(os.path.join(work, f"{l}.traineddata"))]
-
-
-def _detect_language(text: str) -> Optional[str]:
-    text = (text or "").strip()
-    if len(text) < 12:
-        return None
-    try:
-        from langdetect import detect
-        return _LANGDETECT_TO_TESS.get(detect(text))
-    except Exception:
-        return None
+def _photograph(page: "pymupdf.Page", angle: int) -> Tuple[bytes, "pymupdf.Matrix"]:
+    """Image de la page tournée de cet angle, et comment revenir de ses pixels à la
+    page affichée. Les mots déjà présents y sont effacés : ils seraient doublés."""
+    scale = min(_ZOOM, math.sqrt(_MAX_PIXELS / abs(page.rect)))
+    zoom = pymupdf.Matrix(scale, scale).prerotate(angle)
+    image = page.get_displaylist(annots=False).get_pixmap(
+        matrix=zoom, colorspace=pymupdf.csGRAY, alpha=False)
+    for box in _printed_words(page):
+        image.set_rect((box * zoom).irect, (255,))
+    # Non compressée : préparer une image compressée prendrait dix fois plus de
+    # temps, et une seule page à la fois peut l'être.
+    return image.tobytes("pgm"), pymupdf.Matrix(1, 0, 0, 1, image.x, image.y) * ~zoom
 
 
 # --------------------------------------------------------------------------- #
-#  Moteur
+#  Lecture
 # --------------------------------------------------------------------------- #
-def _page_image(doc: "pymupdf.Document", index: int, zoom: float) -> bytes:
-    return doc[index].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom),
-                                 alpha=False).tobytes("png")
+class _Reading(NamedTuple):
+    """Ce que le moteur a lu sur une page."""
+    page: int
+    lines: List[Line]
+    quality: float                       # confiance moyenne, sur 100
+
+    def text(self) -> str:
+        return " ".join(word[0] for line in self.lines for word in line.words)
 
 
-def _run_engine(engine: str, models: str, image: bytes, languages: str,
-                *options: str) -> str:
-    """Ce que Tesseract lit dans une image."""
-    done = subprocess.run(
-        [engine, "stdin", "stdout", "-l", languages, *options],
-        input=image, capture_output=True,
-        env={**os.environ, "TESSDATA_PREFIX": models},
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if done.returncode:
-        detail = done.stderr.decode("utf-8", "replace").strip()
-        raise RuntimeError(f"Le moteur OCR a échoué : {detail[-300:]}")
-    return done.stdout.decode("utf-8", "replace")
+class _Reader:
+    """Lit les pages d'un document. Le document n'est touché que par le fil qui
+    appelle `read` : seuls les moteurs travaillent en parallèle."""
+
+    def __init__(self, doc: "pymupdf.Document", pool: ThreadPoolExecutor,
+                 models: str, codes: List[str]):
+        self._doc = doc
+        self._pool = pool
+        self._command = [find_engine(), "stdin", "stdout", "-l", "+".join(codes),
+                         "--dpi", str(round(72 * _ZOOM)),
+                         "-c", "tessedit_create_hocr=1"]
+        # Un fil par moteur : ils sont plusieurs à se partager les processeurs.
+        self._environment = {**os.environ, "TESSDATA_PREFIX": models,
+                             "OMP_THREAD_LIMIT": "1"}
+
+    def read(self, pages: Iterable[int]) -> Iterator[_Reading]:
+        """Texte de ces pages, dans l'ordre. Une page mal lue a peut-être été
+        numérisée à l'envers ou de côté : le meilleur des quatre sens est gardé."""
+        for reading in self._scan((page, 0) for page in pages):
+            if reading.quality < _WELL_READ:
+                turned = self._scan((reading.page, angle) for angle in (90, 180, 270))
+                reading = max([reading, *turned], key=lambda each: each.quality)
+            yield reading
+
+    def _scan(self, views: Iterable[Tuple[int, int]]) -> Iterator[_Reading]:
+        waiting: deque = deque()
+        for page, angle in views:
+            image, to_page = _photograph(self._doc[page], angle)
+            waiting.append((page, to_page, self._pool.submit(self._run, image)))
+            if len(waiting) > _ENGINES:      # sans garder trop d'images en mémoire
+                yield self._result(*waiting.popleft())
+        while waiting:
+            yield self._result(*waiting.popleft())
+
+    def _run(self, image: bytes) -> str:
+        done = subprocess.run(self._command, input=image, capture_output=True,
+                              env=self._environment,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if done.returncode:
+            detail = done.stderr.decode("utf-8", "replace").strip()
+            raise RuntimeError(f"Le moteur OCR a échoué : {detail[-300:]}")
+        return done.stdout.decode("utf-8", "replace")
+
+    @staticmethod
+    def _result(page: int, to_page: "pymupdf.Matrix", job) -> _Reading:
+        return _Reading(page, *_parse(job.result(), to_page))
 
 
-def _columns(tsv: str) -> dict:
-    """Tableau de Tesseract, par colonne : {"text": […], "left": […], …}."""
-    header, *rows = [line.rstrip("\r").split("\t") for line in tsv.split("\n") if line]
-    columns: dict = {name: [] for name in header}
-    for row in rows:
-        row += [""] * (len(header) - len(row))
-        for name, value in zip(header, row):
-            columns[name].append(value if name == "text" else float(value))
-    return columns
+def _facts(element) -> Dict[str, List[float]]:
+    """Mesures d'un élément : « bbox 10 20 95 40; x_wconf 96 »."""
+    fields = [field.split() for field in element.get("title").split(";")]
+    return {name: [float(value) for value in values] for name, *values in fields}
+
+
+def _parse(hocr: str, to_page: "pymupdf.Matrix") -> Tuple[List[Line], float]:
+    """Lignes décrites par Tesseract (format hOCR), et confiance moyenne par lettre."""
+    lines, letters, trust = [], 0, 0.0
+    for span in ElementTree.fromstring(hocr).iter("{http://www.w3.org/1999/xhtml}span"):
+        if span.get("class") != "ocrx_word":
+            words = [("".join(word.itertext()).strip(), _facts(word)) for word in span]
+            letters += sum(len(text) for text, _word in words)
+            line, sure = _parse_line(_facts(span), words, to_page)
+            trust += sure
+            if line:
+                lines.append(line)
+    return lines, trust / letters if letters else 0.0
+
+
+def _parse_line(line: Dict[str, List[float]], words: List[Tuple[str, dict]],
+                to_page: "pymupdf.Matrix") -> Tuple[Optional[Line], float]:
+    """Une ligne sans ses mots incertains, et la confiance cumulée de ses lettres.
+    Plus haute que large, elle est écartée et ne vaut rien : la page est de côté."""
+    # Texte écrit de bas en haut dans une marge : les mesures sont redressées.
+    turn = pymupdf.Matrix(line.get("textangle", [0])[0])
+    left, top, right, bottom = pymupdf.Rect(line["bbox"]) * turn
+    height = line["x_size"][0]
+    if not height > 0 or (bottom - top > right - left
+                          and sum(len(text) for text, _word in words) > 2):
+        return None, 0.0
+    trust = sum(word["x_wconf"][0] * len(text) for text, word in words)
+    boxes = [(text, pymupdf.Rect(word["bbox"]) * turn) for text, word in words
+             if text and word["x_wconf"][0] >= _SURE]
+    kept = [(text, box.x0 - left, box.x1 - left) for text, box in boxes if box.width > 0]
+    if not kept:
+        return None, trust
+    # La ligne de base monte ou descend si la page est de travers. Le texte est posé
+    # sous elle, à la profondeur des jambages (p, q, g).
+    slope, offset = line.get("baseline", (0, 0))
+    place = pymupdf.Matrix(1, slope, slope, -1, left,
+                           bottom + offset + line["x_descenders"][0])
+    return Line(kept, height, place * ~turn * to_page), trust
 
 
 # --------------------------------------------------------------------------- #
-#  Couche de texte (construite par nous -> indépendante de pdf.ttf)
+#  Document entier
 # --------------------------------------------------------------------------- #
-def _insert_text_layer(page: "pymupdf.Page", data: dict, zoom: float) -> None:
-    """Écrit une couche de texte invisible, regroupée par LIGNE, à partir de la
-    sortie image_to_data (recherche de phrases possible)."""
-    n = len(data.get("text", []))
-    lines: dict = {}
-    for i in range(n):
-        txt = (data["text"][i] or "").strip()
-        if not txt:
-            continue
-        try:
-            conf = float(data["conf"][i])
-        except (ValueError, TypeError):
-            conf = -1
-        if conf < 30:
-            continue
-        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        left = data["left"][i]
-        top = data["top"][i]
-        right = left + data["width"][i]
-        bottom = top + data["height"][i]
-        entry = lines.get(key)
-        if entry is None:
-            lines[key] = [txt, left, top, right, bottom]
-        else:
-            entry[0] += " " + txt
-            entry[1] = min(entry[1], left)
-            entry[2] = min(entry[2], top)
-            entry[3] = max(entry[3], right)
-            entry[4] = max(entry[4], bottom)
-
-    for txt, left, top, right, bottom in lines.values():
-        x0 = left / zoom
-        y0 = top / zoom
-        h = (bottom - top) / zoom
-        if h <= 0:
-            continue
-        fontsize = max(4.0, h * 0.85)
-        try:
-            # Tesseract travaille sur l'image de la page affichée : on revient
-            # aux coordonnées internes (page pivotée) et on tourne le texte
-            # avec elle, sinon la couche cherchable est décalée.
-            page.insert_text(
-                pymupdf.Point(x0, y0 + h * 0.85) * page.derotation_matrix,
-                txt, fontsize=fontsize, render_mode=3, fontname="helv",
-                rotate=page.rotation,
-            )
-        except Exception:
-            continue
+def _delivered_models(report: Callable[[float, str], None], download: bool
+                      ) -> Tuple[str, List[str]]:
+    """Dossier des modèles livrés avec l'application, et leurs codes."""
+    folder = languages.prepare(languages.DEFAULT, report, download)
+    codes = languages.present(folder, languages.DEFAULT)
+    if not codes:
+        raise RuntimeError(
+            "Aucun modèle de langue disponible.\nPlacez eng.traineddata et "
+            f"fra.traineddata dans :\n{folder}\npuis relancez l'OCR.")
+    return folder, codes
 
 
 def recognise(doc: "pymupdf.Document",
               progress: Optional[Callable[[float, str], None]] = None,
-              zoom: float = 2.5, download: bool = True) -> str:
-    """Ajoute au document le texte reconnu sur chaque page. Renvoie la langue.
+              download: bool = True) -> dict:
+    """Ajoute au document le texte de ses pages numérisées ; les autres restent
+    telles quelles. `progress` reçoit la part faite (0 à 1) et un message. Un modèle
+    de langue manquant est téléchargé, sauf si `download` est faux.
 
-    `progress` reçoit la part de travail faite (0 à 1) et un message. Un modèle
-    de langue manquant est téléchargé, sauf si `download` est faux."""
-    engine = _find_tesseract()
-    if not engine:
+    Renvoie {"pages": pages lues, "words": mots ajoutés, "language": langue,
+    "missing": langue dont le modèle n'a pas pu être obtenu}."""
+    if not is_available():
         raise RuntimeError(MISSING_ENGINE)
     report = progress or (lambda _done, _message: None)
-
-    # Langues par défaut prêtes (copiées ou téléchargées) dans un dossier writable.
-    report(0.0, "Préparation des langues…")
-    models = _prepare_langs(engine, DEFAULT_LANGS, report, download)
-    base = _available(models, DEFAULT_LANGS)
-    if not base:
-        # repli : un dossier tessdata existant contient peut-être déjà eng/fra
-        for source in _source_tessdatas(engine):
-            base = _available(source, DEFAULT_LANGS)
-            if base:
-                models = source
-                break
-    if not base:
-        raise RuntimeError(
-            "Aucun modèle de langue disponible.\n"
-            "Placez eng.traineddata (et fra.traineddata) dans :\n"
-            f"{_work_tessdata()}\n"
-            "puis relancez l'OCR."
-        )
-    languages = "+".join(base)               # ex. "eng+fra" ou "eng"
-    total = doc.page_count
-
-    # 1) Détection de la langue.
+    result = {"pages": 0, "words": 0, "language": "", "missing": ""}
+    pages = [page.number for page in doc if _is_unread(page)]
+    if not pages:
+        return result
     report(0.0, "Détection de la langue…")
-    detected = None
-    for index in range(min(total, 3)):
-        detected = _detect_language(_run_engine(
-            engine, models, _page_image(doc, index, zoom), languages))
-        if detected:
-            break
-    label = detected or f"{languages} (par défaut)"
-    if detected and detected not in DEFAULT_LANGS:
-        _prepare_langs(engine, [detected], report, download)
-        if _available(models, [detected]):
-            languages = f"{detected}+{base[0]}"
-        else:
-            label = f"{languages} (langue {detected} indisponible)"
+    folder, codes = _delivered_models(report, download)
+    layer = Layer(doc)
+    with ThreadPoolExecutor(_ENGINES) as pool:
+        reader = _Reader(doc, pool, folder, codes)
+        sample = list(reader.read(pages[:_SAMPLE]))
+        found = languages.detect(" ".join(reading.text() for reading in sample))
+        if found:
+            result["language"] = languages.LANGUAGES[found].name
+        if found and found not in codes:
+            folder = languages.prepare([found, *codes], report, download)
+            if languages.present(folder, [found]):
+                reader, sample = _Reader(doc, pool, folder, [found, codes[0]]), []
+            else:
+                result["missing"] = result["language"]
+        for reading in chain(sample, reader.read(pages[len(sample):])):
+            result["pages"] += 1
+            result["words"] += sum(len(line.words) for line in reading.lines)
+            report(result["pages"] / len(pages),
+                   f"{result['pages']} page(s) lue(s) sur {len(pages)}…")
+            if reading.lines:
+                layer.add(doc[reading.page], reading.lines)
+    return result
 
-    # 2) OCR page par page + couche de texte.
-    for index in range(total):
-        report(index / total, f"Reconnaissance de la page {index + 1} sur {total}…")
-        table = _run_engine(engine, models, _page_image(doc, index, zoom),
-                            languages, "-c", "tessedit_create_tsv=1")
-        _insert_text_layer(doc[index], _columns(table), zoom)
-    return label
+
+def remark(result: dict) -> str:
+    """Ce qu'il faut dire à l'utilisateur d'un résultat de `recognise`. Vide si tout
+    s'est passé comme prévu."""
+    if not result["pages"]:
+        return "déjà cherchable, toutes les pages contiennent du texte."
+    if not result["words"]:
+        return "aucun texte reconnu (pages vides, photos ou écriture manuscrite)."
+    if result["missing"]:
+        return (f"document en {result['missing']}, lu sans le modèle de cette langue, "
+                "qui n'a pas pu être téléchargé. Le texte est moins fiable.")
+    return ""

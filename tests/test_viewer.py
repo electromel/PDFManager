@@ -765,7 +765,7 @@ class OcrTest(ViewerCase):
         self.panel.run_ocr()
         self.assertIn("TEXTE RECONNU", self.doc[0].get_text())
         self.assertEqual(added_texts(self.doc), ["note"])
-        self.assertIn("langue : fra", self.status())
+        self.assertIn("(français)", self.status())
         # Rien n'est écrit tant que l'utilisateur n'enregistre pas.
         self.assertEqual(page_texts(path), [""])
         self.assertTrue(self.modified())
@@ -787,6 +787,14 @@ class OcrTest(ViewerCase):
         self.panel.run_ocr()
         self.assertIn("annulé", self.status())
         self.assertFalse(self.modified())
+
+    def test_nothing_to_recognise(self):
+        for name, said in (("fait.pdf", "Déjà cherchable"), ("vide.pdf", "Aucun texte")):
+            with self.subTest(name):
+                self.open(make_scan(self.path(name)))
+                self.panel.run_ocr()
+                self.assertIn(said, self.dialogs.last()[2])
+                self.assertFalse(self.modified())
 
     def test_protection_is_kept(self):
         path = make_encrypted(self.path("a.pdf"))

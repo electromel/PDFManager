@@ -248,11 +248,22 @@ sélectionné figure au rapport, y compris ceux qui n'ont pas été traités.
 
 ### OCR
 
-L'OCR Tesseract **détecte la langue automatiquement**. Les langues **anglais
-(eng)** et **français (fra)** sont disponibles par défaut ; toute autre langue
-nécessaire est **chargée à la volée** selon le document. Le résultat est un PDF
-cherchable. Dans la visionneuse, le texte est ajouté au document ouvert : rien
-n'est écrit tant que vous n'enregistrez pas.
+L'OCR rend cherchables les pages numérisées, plusieurs à la fois.
+
+- **Seules les pages qui en ont besoin** sont lues : une page qui a déjà du texte
+  reste telle quelle. Sur un scan où l'on a ajouté un tampon ou un numéro, le
+  reste de la page est lu, sans doubler l'ajout.
+- **Langue détectée automatiquement**. L'anglais et le français sont livrés avec
+  l'application ; 36 autres langues sont téléchargées à la demande depuis le
+  dépôt officiel de Tesseract, et contrôlées avant d'être installées. Sans
+  connexion, le document est lu quand même, et l'application le signale.
+- **Pages à l'envers ou de côté** : le texte est lu dans son sens, sans que la
+  page soit tournée.
+- **Texte à sa place** : la sélection et le surlignage tombent sur les mots, même
+  sur une page numérisée de travers, dans tous les alphabets.
+
+Dans la visionneuse, le texte est ajouté au document ouvert : rien n'est écrit
+tant que vous n'enregistrez pas.
 
 ### Traitements longs
 
@@ -276,15 +287,20 @@ quitte pas l'ordinateur.
 
 1. Installez Tesseract pour Windows (UB Mannheim) :
    https://github.com/UB-Mannheim/tesseract/wiki
-   — sous **Additional language data**, cochez le **français**.
 2. Ouvrez le dossier d'installation (par défaut `C:\Program Files\Tesseract-OCR`).
 3. **Copiez tout son contenu** dans le dossier **`tesseract\`** du projet
    (au minimum `tesseract.exe` + les `.dll`).
 
-L'application n'a **pas** besoin de `pdf.ttf` ni des fichiers `configs` : elle
-construit elle-même la couche de texte cherchable. Les modèles de langue
-manquants (eng/fra puis autres) sont copiés ou téléchargés automatiquement au
-premier OCR, dans `%LOCALAPPDATA%\PDFManager\tessdata` (accessible en écriture).
+Les modèles de langue livrés avec l'application sont ceux du dossier `tessdata\`.
+`build.bat` y télécharge l'anglais et le français s'ils manquent. Pour en livrer
+d'autres, lancez avant la compilation, par exemple :
+
+```
+telecharger_langues.bat deu ita
+```
+
+Les langues rencontrées ensuite sont téléchargées par l'application dans
+`%LOCALAPPDATA%\PDFManager\tessdata`.
 
 > Repli : si `tesseract\` reste vide, l'application utilise un Tesseract
 > installé sur la machine (`C:\Program Files\Tesseract-OCR` ou PATH).
@@ -305,7 +321,8 @@ Le script enchaîne cinq étapes et s'arrête à la première qui échoue, sans
 toucher à la version déjà présente dans `dist\` :
 
 1. **environnement** `.venv`, recréé seulement si `requirements.txt` a changé
-   (toutes les versions y sont figées, dépendances indirectes comprises) ;
+   (toutes les versions y sont figées, dépendances indirectes comprises), et
+   modèles de langue, contrôlés par leur empreinte ;
 2. **tests** de l'application ;
 3. **génération** par PyInstaller, selon la recette `PDFManager.spec` ;
 4. **autotest de l'exécutable** produit (`PDFManager.exe --autotest`) :
@@ -365,10 +382,11 @@ PDFManager/
 ├─ lancer_sans_build.bat
 ├─ PDFManager.spec          Recette PyInstaller : ce qui est embarqué
 ├─ requirements.txt         Versions figées
-├─ telecharger_langues.bat  Récupère eng + fra dans tesseract\tessdata\
+├─ telecharger_langues.bat  Ajoute des langues à celles livrées
 ├─ README.md
+├─ assets\                  Icônes, et police invisible de l'OCR
 ├─ tesseract\               <-- y copier Tesseract-OCR (étape 2)
-├─ tessdata\                Modèles de langue embarqués
+├─ tessdata\                Modèles de langue livrés avec l'application
 ├─ tests\                   Tests automatisés (run.py les lance)
 └─ pdf_manager\
    ├─ main.py            Démarrage
@@ -383,7 +401,9 @@ PDFManager/
    │  ├─ coords.py       Page affichée et page enregistrée (rotation)
    │  ├─ inspection.py   Contrôle d'un document
    │  ├─ optimize.py     Réparation, nettoyage et compression
-   │  ├─ ocr.py          Reconnaissance par Tesseract et couche de texte
+   │  ├─ ocr.py          Lecture des pages numérisées par Tesseract
+   │  ├─ ocr_layer.py    Texte invisible posé sur ces pages
+   │  ├─ languages.py    Langues : détection, modèles et téléchargement
    │  ├─ jobs.py         Traitements longs, dans un processus séparé
    │  └─ log.py          Journal des erreurs et des plantages
    └─ ui\                Fenêtres
@@ -416,7 +436,14 @@ PDFManager/
 
 ---
 
-## 7. Développement
+## 7. Composants embarqués
+
+La police `assets\glyphless.ttf`, sans dessin, vient de Tesseract (licence
+Apache 2.0, texte joint à l'application dans le dossier `tesseract`).
+
+---
+
+## 8. Développement
 
 Application développée avec **Claude Opus 4.8** (Anthropic).
 

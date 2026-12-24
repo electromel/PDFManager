@@ -157,8 +157,8 @@ class _Task(QObject):
             if len(self.results) < len(items):
                 self.start()
                 return
-        elif "Traceback" in trace:
-            logger.error("Échec dans un traitement :\n%s", trace)
+        elif "Traceback" in trace or "WARNING" in trace:
+            logger.error("Incident dans un traitement :\n%s", trace)
         self._finish()
 
     def _failed(self, error) -> None:

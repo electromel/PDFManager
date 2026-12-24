@@ -1,7 +1,7 @@
 """
 text_layer.py
 =============
-Texte contenu dans les pages : présence, sélection, recherche.
+Texte contenu dans les pages : sélection et recherche.
 
 Une page numérisée n'en a pas : il faut d'abord la passer à l'OCR.
 """
@@ -15,11 +15,6 @@ from itertools import accumulate
 from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import pymupdf
-
-
-def exists(doc: "pymupdf.Document", index: int) -> bool:
-    """La page contient-elle du texte ?"""
-    return bool(doc[index].get_text().strip())
 
 
 # --------------------------------------------------------------------------- #

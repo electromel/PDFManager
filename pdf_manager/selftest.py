@@ -63,7 +63,7 @@ def _recognition(folder: str) -> str:
     import pymupdf
     from .core import document, files, ocr
     from .ui import tasks
-    engine = ocr._find_tesseract()
+    engine = ocr.find_engine()
     assert engine and engine.startswith(files.app_folder()), f"moteur : {engine}"
     source, scan = pymupdf.open(), pymupdf.open()
     source.new_page().insert_text((72, 100), TEXT, fontsize=16)
@@ -75,7 +75,7 @@ def _recognition(folder: str) -> str:
     assert result["status"] == "done", result["error"]
     text = document.open_bytes(result["data"])[0].get_text()
     assert "contrat" in text and "commercial" in text, f"texte lu : {text!r}"
-    assert result["language"] == "fra", f"langue détectée : {result['language']}"
+    assert result["language"] == "français", f"langue : {result['language']}"
     return " ".join(text.split())
 
 

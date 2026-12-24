@@ -22,6 +22,7 @@ ligne qui l'annonce.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import traceback
@@ -46,9 +47,11 @@ def _open(item: dict) -> "pymupdf.Document":
 
 def _recognise(item: dict, options: dict, progress: Progress) -> dict:
     """Rend un document cherchable. Il est écrit dans `out` ou, sans `out`,
-    rendu tel quel à la visionneuse."""
+    rendu tel quel à la visionneuse. S'il n'y a rien à y ajouter, rien n'est écrit."""
     with _open(item) as doc:
-        result = {"language": ocr.recognise(doc, progress, **options)}
+        result = ocr.recognise(doc, progress, **options)
+        if not result["words"]:
+            return result
         data = document.to_bytes(doc)
     if "out" not in item:
         return {**result, "data": data}
@@ -163,6 +166,7 @@ def main() -> int:
     if sys.stderr is not None:
         sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace",
                                newline="\n")
+    logging.basicConfig(format="%(levelname)s %(module)s : %(message)s")
 
     with os.fdopen(0, "rb", closefd=False) as stdin:
         request = json.loads(stdin.readline())

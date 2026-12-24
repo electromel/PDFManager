@@ -39,7 +39,8 @@ class TaskTest(QtCase):
         self.assertFalse(outcome.cancelled)
         self.assertEqual([(r["status"], r["path"], r["out_path"], r["language"])
                           for r in outcome.results],
-                         [("done", item["path"], item["out"], "fra") for item in items])
+                         [("done", item["path"], item["out"], "français")
+                          for item in items])
         self.assertIn("TEXTE RECONNU", page_texts(items[1]["path"])[0])
         self.assertEqual(steps, ["a.pdf : Reconnaissance de la page 1",
                                  "b.pdf : Reconnaissance de la page 1"])
@@ -79,6 +80,19 @@ class TaskTest(QtCase):
         self.assertEqual([r["status"] for r in results], ["done", "failed", "done"])
         self.assertEqual(results[1]["error"], tasks.CRASHED)
         self.assertIn("plante.pdf", journal.output[0])
+
+    def test_nothing_to_add_leaves_the_file_alone(self):
+        items = self.items("fait.pdf", "vide.pdf")
+        before = [os.stat(item["path"]).st_mtime_ns for item in items]
+        for result in self.run_task("ocr", items).results:
+            self.assertEqual((result["status"], "out_path" in result), ("done", False))
+        self.assertEqual([os.stat(item["path"]).st_mtime_ns for item in items], before)
+
+    def test_warnings_reach_the_journal(self):
+        """Le modèle d'une langue n'a pas pu être téléchargé, par exemple."""
+        with self.assertLogs("pdf_manager", "ERROR") as journal:
+            self.run_task("ocr", self.items("averti.pdf"))
+        self.assertIn("WARNING fake_worker : modèle refusé", journal.output[0])
 
     def test_cancel(self):
         items = self.items("a.pdf", "bloque.pdf", "b.pdf")
@@ -145,7 +159,7 @@ class JobTest(FileCase):
     def test_locked_file_is_kept_beside(self):
         path = make_pdf(self.path("a.pdf"))
         with open(path, "rb"), mock.patch("time.sleep"), \
-                mock.patch.object(jobs.ocr, "recognise", lambda *_a, **_k: "fra"):
+                mock.patch.object(jobs.ocr, "recognise", lambda *_a, **_k: {"words": 1}):
             result = self.run_job("ocr", [{"path": path, "out": path}])[-1]["result"]
         self.assertEqual(result["out_path"], self.path("a_ocr.pdf"))
         self.assertEqual(self.files(), ["a.pdf", "a_ocr.pdf"])
@@ -153,7 +167,7 @@ class JobTest(FileCase):
     def test_progress_follows_the_pages(self):
         def recognise(_doc, progress, **_options):
             progress(0.5, "moitié")
-            return "fra"
+            return {"words": 1}
         items = [{"path": make_pdf(self.path(name), count), "out": self.path(name)}
                  for name, count in (("a.pdf", 1), ("b.pdf", 3))]
         with mock.patch.object(jobs.ocr, "recognise", recognise):

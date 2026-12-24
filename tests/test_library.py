@@ -453,6 +453,17 @@ class BatchTest(LibraryCase):
             "information", "OCR terminé", "2 document(s) cherchable(s) sur 2."))
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
 
+    def test_documents_already_searchable(self):
+        for name in ("fait 1.pdf", "fait 2.pdf", "vide.pdf"):
+            make_pdf(self.path(name))
+        paths = [self.a] + [self.path(n) for n in ("fait 1.pdf", "fait 2.pdf", "vide.pdf")]
+        self.open_library(*paths)
+        self.run_ocr(*paths, answer=self.COPY)
+        text = self.dialogs.last()[2]
+        self.assertIn("3 document(s) cherchable(s) sur 4, dont 2 qui l'étai(en)t déjà.", text)
+        self.assertIn("« vide.pdf » : aucun texte reconnu", text)
+        self.assertEqual([name for name in self.files() if "_ocr" in name], ["a_ocr.pdf"])
+
     def test_ocr_copies(self):
         self.open_library()
         self.run_ocr(self.a, answer=self.COPY)

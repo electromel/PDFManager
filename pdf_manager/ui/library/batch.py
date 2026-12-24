@@ -106,7 +106,7 @@ class Batch(QObject):
     def _publish(self, results: List[dict]):
         """Montre les fichiers écrits : onglets, vignettes, liste."""
         for result in results:
-            if result["status"] == "done":
+            if result.get("out_path"):
                 panel = self._tabs.find(result["out_path"])
                 if panel:
                     panel.session.reload()
@@ -139,18 +139,24 @@ class Batch(QObject):
     @staticmethod
     def _ocr_report(items: List[dict], results: List[dict]) -> List[str]:
         """Le bilan, puis ce qui ne s'est pas passé comme prévu."""
-        done, notes = 0, []
+        added, ready, notes = 0, 0, []
         for item, result in zip(items, results):
             name = os.path.basename(item["path"])
             if result["status"] != "done":
                 notes.append(f"« {name} » : {result['error']}")
-                continue
-            done += 1
-            if result["out_path"] != item["out"]:
-                notes.append(f"« {name} » est verrouillé par un autre programme : sa "
-                             "version cherchable est dans "
-                             f"« {os.path.basename(result['out_path'])} ».")
-        return [f"{done} document(s) cherchable(s) sur {len(items)}.", *notes]
+            elif not result["pages"]:
+                ready += 1
+            else:
+                added += bool(result["words"])
+                if ocr.remark(result):
+                    notes.append(f"« {name} » : {ocr.remark(result)}")
+                elif result["out_path"] != item["out"]:
+                    notes.append(f"« {name} » est verrouillé par un autre programme : "
+                                 "sa version cherchable est dans "
+                                 f"« {os.path.basename(result['out_path'])} ».")
+        already = f", dont {ready} qui l'étai(en)t déjà" if ready else ""
+        return [f"{added + ready} document(s) cherchable(s) sur {len(items)}{already}.",
+                *notes]
 
     # ------------------------------------------------------ optimisation --
     def optimise(self, paths: List[str]):
