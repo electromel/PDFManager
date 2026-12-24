@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 import support
 from support import (
@@ -12,38 +12,39 @@ from support import (
     make_restricted, make_rich_pdf, make_scan, make_signed, page_texts,
 )
 
-from pdf_manager import document, files, optimize
+from pdf_manager.core import document, files, inspection, optimize
 
-ALL_CLEAN = {key: True for key, *_rest in optimize.CLEAN_OPTIONS}
+DEFAULT_CLEAN = {key: default for key, _label, _hint, default in optimize.CLEAN_OPTIONS}
+ALL_CLEAN = dict.fromkeys(DEFAULT_CLEAN, True)
 
 
 class InspectTest(FileCase):
     def test_healthy_document(self):
-        report = optimize.inspect_file(make_rich_pdf(self.path("a.pdf")), deep=True)
+        report = inspection.inspect_file(make_rich_pdf(self.path("a.pdf")), deep=True)
         self.assertTrue(report["readable"])
         self.assertEqual(report["page_count"], 3)
         self.assertEqual(report["text_pages"], 3)
         self.assertEqual((report["links"], report["fields"]), (2, 2))
         self.assertEqual(report["embedded_files"], 1)
         self.assertEqual(report["broken_pages"], [])
-        self.assertFalse(optimize.needs_repair(report))
+        self.assertFalse(inspection.needs_repair(report))
 
     def test_scan_is_reported_as_unsearchable(self):
-        report = optimize.inspect_file(make_scan(self.path("a.pdf")))
+        report = inspection.inspect_file(make_scan(self.path("a.pdf")))
         self.assertEqual((report["text_pages"], report["images"]), (0, 1))
         self.assertTrue(any("OCR" in issue for issue in report["issues"]))
 
     def test_unreadable_and_protected(self):
         with open(self.path("bad.pdf"), "wb") as f:
             f.write(b"%PDF-1.4 garbage")
-        self.assertFalse(optimize.inspect_file(self.path("bad.pdf"))["readable"])
-        report = optimize.inspect_file(make_encrypted(self.path("a.pdf")))
-        self.assertTrue(report["locked"] and report["encrypted"])
-        limited = optimize.inspect_file(make_restricted(self.path("b.pdf")))
-        self.assertTrue(limited["encrypted"] and not limited["locked"])
+        self.assertFalse(inspection.inspect_file(self.path("bad.pdf"))["readable"])
+        report = inspection.inspect_file(make_encrypted(self.path("a.pdf")))
+        self.assertTrue(report["locked"])
+        limited = inspection.inspect_file(make_restricted(self.path("b.pdf")))
+        self.assertFalse(limited["locked"])
 
     def test_signature_is_reported(self):
-        report = optimize.inspect_file(make_signed(self.path("a.pdf")))
+        report = inspection.inspect_file(make_signed(self.path("a.pdf")))
         self.assertTrue(report["signed"])
         self.assertTrue(any("signature" in issue for issue in report["issues"]))
 
@@ -52,7 +53,7 @@ class OptimizeTest(FileCase):
     def test_in_place(self):
         path = make_pdf(self.path("a.pdf"))
         result = optimize.optimize_file(path, compress="max",
-                                        clean=optimize.DEFAULT_CLEAN)
+                                        clean=DEFAULT_CLEAN)
         self.assertIn(result["status"], ("done", "unchanged"))
         self.assertEqual(len(page_texts(path)), 3)
         self.assertEqual(self.files(), ["a.pdf"])
@@ -70,7 +71,7 @@ class OptimizeTest(FileCase):
 
     def test_every_level_keeps_the_text(self):
         source = make_rich_pdf(self.path("a.pdf"))
-        for level in optimize.COMPRESS_LEVELS:
+        for level in optimize.COMPRESS_LABELS:
             with self.subTest(level):
                 out = self.path(f"{level}.pdf")
                 result = optimize.optimize_file(source, out, compress=level)
@@ -87,7 +88,7 @@ class OptimizeTest(FileCase):
 
     def test_default_cleaning_keeps_useful_content(self):
         source, out = make_rich_pdf(self.path("a.pdf")), self.path("b.pdf")
-        optimize.optimize_file(source, out, clean=optimize.DEFAULT_CLEAN)
+        optimize.optimize_file(source, out, clean=DEFAULT_CLEAN)
         after = describe(out)
         for key in ("signets", "liens internes", "liens web", "champs",
                     "pièces jointes", "étiquettes"):
@@ -106,19 +107,65 @@ class OptimizeTest(FileCase):
         path = make_damaged(self.path("a.pdf"))
         result = optimize.optimize_file(path)
         self.assertTrue(result["repaired"])
-        self.assertFalse(optimize.inspect_file(path)["repaired"])
+        self.assertFalse(inspection.inspect_file(path)["repaired"])
         self.assertEqual(len(page_texts(path)), 2)
 
+    def test_a_page_that_no_longer_exists_is_dropped(self):
+        """Le reste est gardé : signets, champs, protection."""
+        path = make_rich_pdf(self.path("a.pdf"))
+        with document.open_file(path) as doc:
+            doc.update_object(doc.page_xref(1), "null")
+            doc.save(path)
+        result = optimize.optimize_file(path, compress="max")
+        self.assertEqual((result["status"], result["dropped_pages"]), ("done", [2]))
+        self.assertIn("1 page(s) irrécupérable(s)", result["actions"][0])
+        self.assertEqual([text[:10] for text in page_texts(path)],
+                         ["Chapitre 1", "Chapitre 3"])
+        after = describe(path)
+        self.assertEqual((after["pièces jointes"], after["titre"]), (1, "Contrat 2026"))
+        with pymupdf.open(path) as doc:
+            self.assertIn([1, "Chapitre 3", 2], doc.get_toc())
+
+    def test_scripts_are_removed_wherever_they_are(self):
+        script = "<</S/JavaScript/JS(app.alert(1))>>"
+        for key, value in (("OpenAction", script), ("AA", f"<</WC{script}>>"),
+                           ("Names", f"<</JavaScript<</Names[(a){script}]>>>>")):
+            for separate in (False, True):   # valeur tenue par un objet à part
+                with self.subTest(key, separate=separate):
+                    path = make_pdf(self.path("a.pdf"))
+                    with document.open_file(path) as doc:
+                        content = value
+                        if separate:
+                            xref = doc.get_new_xref()
+                            doc.update_object(xref, value)
+                            content = f"{xref} 0 R"
+                        doc.xref_set_key(doc.pdf_catalog(), key, content)
+                        doc.save(path)
+                    self.assertTrue(inspection.inspect_file(path)["javascript"])
+                    result = optimize.optimize_file(path, clean=DEFAULT_CLEAN)
+                    self.assertIn("Code JavaScript retiré", result["cleaned"])
+                    self.assertFalse(inspection.inspect_file(path)["javascript"])
+
+    def test_cleaning_keeps_the_page_shown_first(self):
+        path = make_pdf(self.path("a.pdf"))
+        with document.open_file(path) as doc:
+            doc.xref_set_key(doc.pdf_catalog(), "OpenAction", "[2 /Fit]")
+            doc.save(path)
+        optimize.optimize_file(path, clean=DEFAULT_CLEAN)
+        with pymupdf.open(path) as doc:
+            self.assertEqual(doc.xref_get_key(doc.pdf_catalog(), "OpenAction"),
+                             ("array", "[2/Fit]"))
+
     def test_restrictions_survive(self):
-        for level in optimize.COMPRESS_LEVELS:
+        for level in optimize.COMPRESS_LABELS:
             with self.subTest(level):
                 source = make_restricted(self.path("a.pdf"))
                 out = self.path(f"{level}.pdf")
                 optimize.optimize_file(source, out, compress=level,
-                                       clean=optimize.DEFAULT_CLEAN)
-                with fitz.open(out) as doc:
+                                       clean=DEFAULT_CLEAN)
+                with pymupdf.open(out) as doc:
                     self.assertTrue(doc.metadata["encryption"])
-                    self.assertFalse(doc.permissions & fitz.PDF_PERM_PRINT)
+                    self.assertFalse(doc.permissions & pymupdf.PDF_PERM_PRINT)
 
     def test_protected_document_is_refused_untouched(self):
         path = make_encrypted(self.path("a.pdf"))
@@ -138,7 +185,7 @@ class OptimizeTest(FileCase):
     def test_locked_file_is_reported_untouched(self):
         path = make_pdf(self.path("a.pdf"))
         with open(path, "rb"), mock.patch("time.sleep"):
-            result = optimize.optimize_file(path, clean=optimize.DEFAULT_CLEAN)
+            result = optimize.optimize_file(path, clean=DEFAULT_CLEAN)
         self.assertEqual((result["status"], result["stopped_at"]), ("failed", "write"))
         self.assertEqual(self.files(), ["a.pdf"])
 
@@ -155,12 +202,12 @@ class OptimizeTest(FileCase):
     @support.known_defect("U17")
     def test_bigger_result_is_not_kept(self):
         path = make_pdf(self.path("a.pdf"), pages=30)
-        with fitz.open(path) as doc:
+        with pymupdf.open(path) as doc:
             doc.set_metadata({"title": "x"})
             doc.save(self.path("b.pdf"), garbage=4, deflate=True, clean=True,
                      use_objstms=1, compression_effort=100)
         result = optimize.optimize_file(self.path("b.pdf"), compress="light",
-                                        clean=optimize.DEFAULT_CLEAN)
+                                        clean=DEFAULT_CLEAN)
         self.assertLessEqual(result["size_after"], result["size_before"])
 
     @support.known_defect("U17")
@@ -185,8 +232,8 @@ class TextTest(unittest.TestCase):
                          ["0 o", "1023 o", "1,5 Ko", "5,0 Mo"])
 
     def test_page_list(self):
-        self.assertEqual(optimize.page_list([3, 7]), "3, 7")
-        self.assertEqual(optimize.page_list(range(1, 11)), "1, 2, 3, 4, 5, 6, 7, 8… (+2)")
+        self.assertEqual(inspection.page_list([3, 7]), "3, 7")
+        self.assertEqual(inspection.page_list(range(1, 11)), "1, 2, 3, 4, 5, 6, 7, 8… (+2)")
 
     def test_gain(self):
         self.assertEqual(optimize.gain_percent({"size_before": 200, "size_after": 150}), 25)

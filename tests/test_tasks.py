@@ -6,14 +6,15 @@ import sys
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 from support import (
     PASSWORD, ROOT, FileCase, QtCase, describe, make_encrypted, make_pdf,
     make_rich_pdf, make_scan, page_texts,
 )
 
-from pdf_manager import document, jobs, tasks
+from pdf_manager.core import document, jobs
+from pdf_manager.ui import tasks
 
 REAL = lambda: (sys.executable, [os.path.join(ROOT, "run.py"), "--tache"])  # noqa: E731
 
@@ -185,7 +186,7 @@ class JobTest(FileCase):
                 (jobs.files.FileLocked("a.pdf"), "ouvert dans un autre programme"),
                 (FileNotFoundError(2, "No such file"), "introuvable"),
                 (PermissionError(13, "Permission denied"), "Accès refusé"),
-                (fitz.FileDataError("Failed to open stream"), "Fichier illisible"),
+                (pymupdf.FileDataError("Failed to open stream"), "Fichier illisible"),
                 (KeyError(), "KeyError")):
             with self.subTest(type(error).__name__):
                 self.assertIn(expected, jobs.explain(error))

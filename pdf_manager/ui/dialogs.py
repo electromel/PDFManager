@@ -2,7 +2,7 @@
 dialogs.py
 ==========
 Boîtes de dialogue communes : questions aux réponses explicites, erreurs
-consignées dans le journal, mot de passe d'un document protégé.
+consignées dans le journal, menus contextuels, choix d'un fichier, mot de passe.
 """
 
 from __future__ import annotations
@@ -10,11 +10,14 @@ from __future__ import annotations
 import os
 from typing import Optional, Tuple
 
-import fitz
-from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox, QWidget
+import pymupdf
+from PySide6.QtWidgets import (
+    QFileDialog, QInputDialog, QLineEdit, QMenu, QMessageBox, QWidget,
+)
 
-from . import document
-from .log import logger
+from ..core import document
+from ..core.log import logger
+from . import icons
 
 
 def inform(parent: Optional[QWidget], title: str, text: str) -> None:
@@ -48,6 +51,31 @@ def choose(parent: Optional[QWidget], title: str, text: str, *choices: str,
                  if button is clicked), None)
 
 
+def popup(parent: QWidget, position, entries) -> None:
+    """Menu contextuel. Une entrée est un triplet (libellé, icône, action), None
+    une séparation ; sans action, l'entrée est grisée."""
+    menu, slots = QMenu(parent), {}
+    for entry in entries:
+        if entry is None:
+            menu.addSeparator()
+            continue
+        label, icon, slot = entry
+        action = menu.addAction(icons.icon(icon), label)
+        action.setEnabled(slot is not None)
+        slots[action] = slot
+    chosen = menu.exec(position)
+    menu.deleteLater()
+    if chosen in slots:
+        slots[chosen]()
+
+
+def ask_save_path(parent: Optional[QWidget], title: str, proposed: str) -> str:
+    """Fichier PDF où enregistrer. Vide si l'utilisateur renonce."""
+    path, _filter = QFileDialog.getSaveFileName(
+        parent, title, proposed, "Fichiers PDF (*.pdf)")
+    return path + ".pdf" if path and not path.lower().endswith(".pdf") else path
+
+
 def ask_password(parent: Optional[QWidget], path: str) -> Optional[str]:
     """Mot de passe d'un document protégé, vérifié. None si l'utilisateur
     renonce ou se trompe trois fois."""
@@ -57,14 +85,14 @@ def ask_password(parent: Optional[QWidget], path: str) -> Optional[str]:
             parent, "Document protégé", message, QLineEdit.Password)
         if not accepted:
             break
-        with fitz.open(path) as doc:
+        with pymupdf.open(path) as doc:
             if doc.authenticate(password):
                 return password
         message = "Mot de passe incorrect. Nouvel essai :"
     return None
 
 
-def open_document(parent: Optional[QWidget], path: str) -> Tuple["fitz.Document", str]:
+def open_document(parent: Optional[QWidget], path: str) -> Tuple["pymupdf.Document", str]:
     """Ouvre un PDF, en demandant son mot de passe au besoin. Renvoie aussi ce
     mot de passe. Lève `PasswordError` s'il n'a pas été donné."""
     try:

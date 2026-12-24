@@ -14,20 +14,23 @@ import os
 import re
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 
 from . import document
 
 
-def rotate(doc: "fitz.Document", indices: Iterable[int], angle: int) -> None:
+def rotate(doc: "pymupdf.Document", indices: Iterable[int], angle: int) -> int:
     """Pivote ces pages (positions à partir de 0) de 90, 180 ou 270 degrés
-    dans le sens horaire, en plus de leur rotation actuelle."""
+    dans le sens horaire, en plus de leur rotation actuelle. Renvoie leur
+    nombre."""
+    indices = list(indices)
     for index in indices:
         page = doc[index]
         page.set_rotation((page.rotation + angle) % 360)
+    return len(indices)
 
 
-def move(doc: "fitz.Document", indices: Iterable[int], position: int) -> List[int]:
+def move(doc: "pymupdf.Document", indices: Iterable[int], position: int) -> List[int]:
     """Déplace ces pages, dans leur ordre, juste avant `position` (le nombre de
     pages pour la fin). Renvoie leurs nouvelles positions, ou une liste vide si
     le document est déjà dans cet ordre."""
@@ -47,8 +50,9 @@ def move(doc: "fitz.Document", indices: Iterable[int], position: int) -> List[in
     return target
 
 
-def delete(doc: "fitz.Document", indices: Iterable[int]) -> None:
+def delete(doc: "pymupdf.Document", indices: Iterable[int]) -> int:
     """Supprime ces pages, sans rien laisser de leur contenu dans le fichier.
+    Renvoie leur nombre.
 
     Une page retirée reste souvent désignée ailleurs (balisage d'accessibilité,
     destinations nommées, formulaire) : elle serait enregistrée, invisible mais
@@ -56,7 +60,7 @@ def delete(doc: "fitz.Document", indices: Iterable[int]) -> None:
     count = doc.page_count
     doomed = sorted({i for i in indices if 0 <= i < count})
     if not doomed:
-        return
+        return 0
     dead = [page - 1 in doomed for _level, _title, page in doc.get_toc()]
     # Un même objet sert parfois à plusieurs pages (un lien répété en en-tête) :
     # seul ce qui n'appartient qu'aux pages retirées est vidé.
@@ -74,6 +78,7 @@ def delete(doc: "fitz.Document", indices: Iterable[int]) -> None:
         doc.update_object(xref, "<<>>")
     if any(dead):
         _prune_bookmarks(doc, dead)
+    return len(doomed)
 
 
 def _references(text: str) -> List[int]:
@@ -81,7 +86,7 @@ def _references(text: str) -> List[int]:
     return [int(number) for number in re.findall(r"(\d+) \d+ R", text)]
 
 
-def _listed(doc: "fitz.Document", owner: int, key: str) -> Optional[List[int]]:
+def _listed(doc: "pymupdf.Document", owner: int, key: str) -> Optional[List[int]]:
     """Objets d'une liste, qu'elle soit écrite sur place ou rangée dans son
     propre objet. None s'il n'y a pas de liste."""
     kind, value = doc.xref_get_key(owner, key)
@@ -92,12 +97,12 @@ def _listed(doc: "fitz.Document", owner: int, key: str) -> Optional[List[int]]:
     return _references(value)
 
 
-def _annotations(doc: "fitz.Document", sheets: set) -> set:
+def _annotations(doc: "pymupdf.Document", sheets: set) -> set:
     """Annotations, liens et champs portés par ces pages."""
     return {xref for sheet in sheets for xref in _listed(doc, sheet, "Annots") or ()}
 
 
-def _prune_references(doc: "fitz.Document", owner: int, key: str, gone: set) -> bool:
+def _prune_references(doc: "pymupdf.Document", owner: int, key: str, gone: set) -> bool:
     """Retire d'une liste de champs, et de leurs sous-champs, ceux de `gone`.
     Renvoie False si la liste est devenue vide."""
     listed = _listed(doc, owner, key)
@@ -110,7 +115,7 @@ def _prune_references(doc: "fitz.Document", owner: int, key: str, gone: set) -> 
     return bool(kept)
 
 
-def _tagged_elements(doc: "fitz.Document", sheets: set) -> List[int]:
+def _tagged_elements(doc: "pymupdf.Document", sheets: set) -> List[int]:
     """Éléments du balisage d'accessibilité qui décrivent ces pages : leur texte
     de remplacement répète parfois le contenu."""
     if doc.xref_get_key(doc.pdf_catalog(), "StructTreeRoot")[0] == "null":
@@ -124,7 +129,7 @@ def _tagged_elements(doc: "fitz.Document", sheets: set) -> List[int]:
     return found
 
 
-def _prune_bookmarks(doc: "fitz.Document", dead: Sequence[bool]) -> None:
+def _prune_bookmarks(doc: "pymupdf.Document", dead: Sequence[bool]) -> None:
     """Retire les signets devenus sans page. Celui qui chapeaute encore des
     pages présentes reste, et mène à la première d'entre elles."""
     kept: list = []                      # de la fin vers le début
@@ -134,29 +139,29 @@ def _prune_bookmarks(doc: "fitz.Document", dead: Sequence[bool]) -> None:
             if not kept or kept[-1][0] <= level:
                 continue
             page = kept[-1][2]
-            target = {"kind": fitz.LINK_GOTO, "page": page - 1,
-                      "to": fitz.Point(0, 0), "zoom": 0,
+            target = {"kind": pymupdf.LINK_GOTO, "page": page - 1,
+                      "to": pymupdf.Point(0, 0), "zoom": 0,
                       "collapse": target.get("collapse", False)}
         kept.append([level, title, page, target])
     doc.set_toc(kept[::-1])
 
 
-def copy(doc: "fitz.Document", indices: Iterable[int]) -> bytes:
+def copy(doc: "pymupdf.Document", indices: Iterable[int]) -> bytes:
     """Ces pages, dans l'ordre donné, en un document autonome."""
-    with fitz.open() as out:
+    with pymupdf.open() as out:
         for index in indices:
             out.insert_pdf(doc, from_page=index, to_page=index)
         return out.tobytes(garbage=2, deflate=True)
 
 
-def paste(doc: "fitz.Document", data: bytes, position: int) -> int:
+def paste(doc: "pymupdf.Document", data: bytes, position: int) -> int:
     """Insère des pages copiées avant `position`. Renvoie leur nombre."""
-    with fitz.open(stream=data, filetype="pdf") as source:
+    with pymupdf.open(stream=data, filetype="pdf") as source:
         doc.insert_pdf(source, start_at=position)
         return source.page_count
 
 
-def split(doc: "fitz.Document", cut: int, password: str = "") -> List[bytes]:
+def split(doc: "pymupdf.Document", cut: int, password: str = "") -> List[bytes]:
     """Deux documents : les pages avant `cut`, puis les suivantes. Chacun garde
     la protection, les métadonnées, les pièces jointes et ses signets."""
     data = document.snapshot(doc)
@@ -171,13 +176,13 @@ def split(doc: "fitz.Document", cut: int, password: str = "") -> List[bytes]:
 # --------------------------------------------------------------------------- #
 #  Fusion
 # --------------------------------------------------------------------------- #
-def merge(sources: Sequence[Tuple[str, "fitz.Document"]]) -> bytes:
+def merge(sources: Sequence[Tuple[str, "pymupdf.Document"]]) -> bytes:
     """Réunit des documents nommés en un seul, dans l'ordre donné.
 
     Chaque document devient un signet qui porte son nom et contient ses propres
     signets. Pièces jointes et étiquettes de pages suivent ; titre et auteur
     sont ceux du premier."""
-    with fitz.open() as merged:
+    with pymupdf.open() as merged:
         bookmarks: list = []
         labels: list = []
         for name, source in sources:
@@ -196,11 +201,11 @@ def merge(sources: Sequence[Tuple[str, "fitz.Document"]]) -> bytes:
         return document.to_bytes(merged)
 
 
-def _shifted_bookmarks(source: "fitz.Document", offset: int) -> list:
+def _shifted_bookmarks(source: "pymupdf.Document", offset: int) -> list:
     """Signets d'un document fusionné, un niveau plus bas et décalés."""
     shifted, floor = [], 1
     for level, title, page, target in source.get_toc(simple=False):
-        if target.get("kind") == fitz.LINK_GOTO and page > 0:
+        if target.get("kind") == pymupdf.LINK_GOTO and page > 0:
             page += offset
             target = {**target, "page": page - 1}
         # Un niveau sauté rendrait la table des signets invalide.
@@ -216,7 +221,7 @@ def _shifted_labels(labels: list) -> list:
             for offset, rules in labels for rule in (rules or [plain])]
 
 
-def _copy_attachments(source: "fitz.Document", merged: "fitz.Document") -> None:
+def _copy_attachments(source: "pymupdf.Document", merged: "pymupdf.Document") -> None:
     """Pièces jointes, renommées « note (2).txt » si le nom est déjà pris."""
     for name in source.embfile_names():
         taken = merged.embfile_names()

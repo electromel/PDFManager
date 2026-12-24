@@ -21,23 +21,23 @@ TEXT = "Le contrat de bail commercial est valable en Suisse"
 
 
 def _versions(folder: str) -> str:
-    import fitz
+    import pymupdf
     import PySide6
     from . import BUILD_DATE, __version__
     return (f"PDF Manager {__version__} ({BUILD_DATE or 'sources'}), "
-            f"Qt {PySide6.__version__}, MuPDF {fitz.mupdf_version}")
+            f"Qt {PySide6.__version__}, MuPDF {pymupdf.mupdf_version}")
 
 
 def _document(folder: str) -> str:
     """Crée, annote, enregistre puis relit un PDF."""
-    import fitz
-    from . import document, files, pdf_ops
+    import pymupdf
+    from .core import annotations, document, files
     path = os.path.join(folder, "essai.pdf")
-    doc = fitz.open()
+    doc = pymupdf.open()
     for number in (1, 2):
         doc.new_page().insert_text((72, 72), f"{TEXT} {number}", fontsize=16)
-    pdf_ops.add_text_box(doc, 0, (72, 200), "Texte ajouté")
-    pdf_ops.highlight_zone(doc, 0, doc[0].search_for("contrat")[0])
+    annotations.add_text_box(doc, 0, (72, 200), "Texte ajouté")
+    annotations.highlight_zone(doc, 0, doc[0].search_for("contrat")[0])
     files.write_bytes(path, document.to_bytes(doc))
     saved = document.open_file(path)
     assert saved.page_count == 2 and TEXT in saved[0].get_text(), "relecture"
@@ -48,7 +48,7 @@ def _document(folder: str) -> str:
 def _process(folder: str) -> str:
     """Optimise un document dans un processus séparé, comme l'application."""
     from PySide6.QtWidgets import QApplication
-    from . import tasks
+    from .ui import tasks
     QApplication.instance() or QApplication(sys.argv[:1])
     outcome = tasks.run(None, "Essai", "optimise", [{
         "path": os.path.join(folder, "essai.pdf"),
@@ -60,11 +60,12 @@ def _process(folder: str) -> str:
 
 def _recognition(folder: str) -> str:
     """Numérise une page puis la rend cherchable avec le moteur livré."""
-    import fitz
-    from . import document, ocr, tasks
+    import pymupdf
+    from .core import document, files, ocr
+    from .ui import tasks
     engine = ocr._find_tesseract()
-    assert engine and engine.startswith(ocr._app_root()), f"moteur : {engine}"
-    source, scan = fitz.open(), fitz.open()
+    assert engine and engine.startswith(files.app_folder()), f"moteur : {engine}"
+    source, scan = pymupdf.open(), pymupdf.open()
     source.new_page().insert_text((72, 100), TEXT, fontsize=16)
     page = scan.new_page()
     page.insert_image(page.rect, pixmap=source[0].get_pixmap(dpi=150))
@@ -81,8 +82,9 @@ def _recognition(folder: str) -> str:
 def _window(folder: str) -> str:
     """Ouvre la fenêtre principale sur un document et la dessine."""
     from PySide6.QtWidgets import QApplication
-    from . import icons, main
-    from .library import LibraryWindow
+    from . import main
+    from .ui import icons
+    from .ui.library import LibraryWindow
     app = QApplication.instance() or QApplication(sys.argv[:1])
     main.configure(app)
     assert not app.windowIcon().isNull(), "icône de l'application absente"
@@ -99,16 +101,16 @@ def _window(folder: str) -> str:
 
 
 def _printing(folder: str) -> str:
-    import fitz
+    import pymupdf
     from PySide6.QtPrintSupport import QPrinter
-    from . import printing
+    from .ui import printing
     path = os.path.join(folder, "imprime.pdf")
     printer = QPrinter(QPrinter.HighResolution)
     printer.setOutputFormat(QPrinter.PdfFormat)
     printer.setOutputFileName(path)
-    with fitz.open(os.path.join(folder, "essai.pdf")) as doc:
+    with pymupdf.open(os.path.join(folder, "essai.pdf")) as doc:
         assert printing._paint(printer, printing.pages_of(doc)) == 2, "pages"
-    with fitz.open(path) as printed:
+    with pymupdf.open(path) as printed:
         assert printed.page_count == 2, "sortie imprimée"
     return "2 pages"
 

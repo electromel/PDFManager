@@ -1,0 +1,260 @@
+"""
+dialogs.py
+==========
+Résultats d'une recherche, réglages et compte rendu d'une optimisation.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import List, Optional
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QGridLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton, QRadioButton,
+    QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+)
+
+from ...core import optimize
+from .. import theme
+
+
+def _note(text: str, style: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(style)
+    return label
+
+
+def _button_row(*buttons: QPushButton) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.addStretch(1)
+    for button in buttons:
+        row.addWidget(button)
+    return row
+
+
+class SearchResultsDialog(QDialog):
+    """Documents où le texte a été trouvé ; un double-clic en ouvre un."""
+
+    opened = Signal(str)
+
+    def __init__(self, results: List[dict], query: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Résultats pour « {query} »")
+        self.resize(560, 420)
+        pages = sum(len(result["pages"]) for result in results)
+        documents = sum(bool(result["pages"]) for result in results)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(
+            lambda item: self.opened.emit(item.data(Qt.UserRole)))
+        for result in results:
+            self._add(result)
+        close = QPushButton("Fermer")
+        close.clicked.connect(self.accept)
+        column = QVBoxLayout(self)
+        column.addWidget(QLabel(
+            f"{pages} page(s) trouvée(s) dans {documents} document(s)." if pages
+            else "Aucune correspondance."))
+        column.addWidget(self.list)
+        column.addLayout(_button_row(close))
+
+    def _add(self, result: dict):
+        name = os.path.basename(result["path"])
+        if result["pages"]:
+            text = f"📄  {name}  —  pages : {', '.join(map(str, result['pages']))}"
+        elif not result["has_text"]:
+            text = f"⚠  {name}  —  pas de texte (document scanné ? lancez l'OCR)"
+        else:
+            text = f"—  {name}  —  aucune correspondance"
+        item = QListWidgetItem(text, self.list)
+        item.setData(Qt.UserRole, result["path"])
+        if not result["pages"]:
+            item.setForeground(Qt.gray)
+
+
+class OptimizeDialog(QDialog):
+    """Réglages d'une optimisation."""
+
+    def __init__(self, count: int, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Optimiser les PDF")
+        # Bornée : sans maximum, les explications s'étalent sur une seule ligne et
+        # la boîte devient plus large que l'écran.
+        self.setMinimumWidth(620)
+        self.setMaximumWidth(760)
+        self._column = QVBoxLayout(self)
+        self._column.setSpacing(12)
+        self._column.addWidget(_note(
+            f"{count} document(s) sélectionné(s). Chaque document est contrôlé, "
+            "réparé si nécessaire, nettoyé puis compressé.",
+            f"color:{theme.INK_SOFT};"))
+
+        self.deep_box = QCheckBox("Contrôle approfondi (rendu de chaque page, plus lent)")
+        self.deep_box.setToolTip("Rend chaque page en miniature pour détecter les pages "
+                                 "dont le contenu est corrompu.")
+        self.repair_box = QCheckBox("Réparer les documents endommagés")
+        self.repair_box.setChecked(True)
+        self._add_group("Contrôle", self.deep_box, self.repair_box)
+
+        self._add_cleaning()
+
+        self.level_box = QComboBox()
+        for level, label in optimize.COMPRESS_LABELS.items():
+            self.level_box.addItem(label, level)
+        self.level_box.setCurrentIndex(self.level_box.findData("standard"))
+        self._add_group("Compression", self.level_box, _note(
+            "Les deux derniers niveaux ré-échantillonnent les images : le texte reste "
+            "intact, les photos et les scans perdent en finesse. Si le résultat est "
+            "plus gros que l'original, celui-ci est conservé.",
+            f"color:{theme.INK_FAINT};font-size:12px;"))
+
+        self.replace_radio = QRadioButton("Remplacer les fichiers d'origine")
+        self.replace_radio.setChecked(True)
+        self.copy_radio = QRadioButton(
+            f"Créer une copie suffixée « {optimize.COPY_SUFFIX} »")
+        self._add_group("Résultat", self.replace_radio, self.copy_radio)
+
+        cancel, accept = QPushButton("Annuler"), QPushButton("Optimiser")
+        cancel.clicked.connect(self.reject)
+        accept.clicked.connect(self.accept)
+        accept.setDefault(True)
+        self._column.addLayout(_button_row(cancel, accept))
+
+    def _add_group(self, title: str, *widgets: QWidget):
+        group = QGroupBox(title)
+        column = QVBoxLayout(group)
+        for widget in widgets:
+            column.addWidget(widget)
+        self._column.addWidget(group)
+
+    def _add_cleaning(self):
+        """Une case par option, sur deux colonnes."""
+        group = QGroupBox("Nettoyage")
+        grid = QGridLayout(group)
+        grid.setHorizontalSpacing(18)
+        self._cleaning = {}
+        rows = (len(optimize.CLEAN_OPTIONS) + 1) // 2
+        for index, (key, label, hint, default) in enumerate(optimize.CLEAN_OPTIONS):
+            box = self._cleaning[key] = QCheckBox(label)
+            box.setToolTip(hint)
+            box.setChecked(default)
+            grid.addWidget(box, index % rows, index // rows)
+        self._column.addWidget(group)
+
+    def in_place(self) -> bool:
+        return self.replace_radio.isChecked()
+
+    def options(self) -> dict:
+        """Réglages, tels que les attend `optimize_file`."""
+        return {"deep_check": self.deep_box.isChecked(),
+                "repair": self.repair_box.isChecked(),
+                "clean": {key: box.isChecked() for key, box in self._cleaning.items()},
+                "compress": self.level_box.currentData()}
+
+
+class OptimizeReportDialog(QDialog):
+    """Compte rendu : une ligne par document, à déplier pour les détails."""
+
+    #: Marque en tête de ligne, et état en toutes lettres.
+    STATUS = {"done": ("✓", "Terminé"), "unchanged": ("=", "Inchangé"),
+              "failed": ("✕", "Échec"), "cancelled": ("⊘", "Annulé")}
+
+    def __init__(self, results: List[dict], parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowTitle("Rapport d'optimisation")
+        self.resize(860, 500)
+        column = QVBoxLayout(self)
+        column.addWidget(_note(self._headline(results), "font-weight:600;font-size:14px;"))
+        if any(result["status"] != "done" for result in results):
+            column.addWidget(_note(
+                "Dépliez une ligne pour savoir jusqu'où le traitement est allé et "
+                "pourquoi il s'est arrêté là.",
+                f"color:{theme.INK_FAINT};font-size:12px;"))
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Document", "Avant", "Après", "Gain"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.header().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for result in results:
+            self._add(result)
+        column.addWidget(self.tree)
+        close = QPushButton("Fermer")
+        close.clicked.connect(self.accept)
+        column.addLayout(_button_row(close))
+
+    @staticmethod
+    def _headline(results: List[dict]) -> str:
+        """Le bilan, en une ligne."""
+        def total(key: str, status: str = "done") -> int:
+            return sum(result[key] for result in results if result["status"] == status)
+        counts = {status: sum(result["status"] == status for result in results)
+                  for status in OptimizeReportDialog.STATUS}
+        parts = []
+        if counts["done"]:
+            sizes = {"size_before": total("size_before"), "size_after": total("size_after")}
+            gain = optimize.gain_percent(sizes)
+            parts += [f"{counts['done']} optimisé(s) : "
+                      f"{optimize.human_size(sizes['size_before'])} → "
+                      f"{optimize.human_size(sizes['size_after'])}, {abs(gain)} % de "
+                      f"{'moins' if gain >= 0 else 'plus'}"]
+            improvements = sum(map(optimize.improvement_count, results))
+            if improvements:
+                parts.append(f"{improvements} amélioration(s) appliquée(s)")
+        parts += [f"{counts[status]} {label}" for status, label in (
+            ("unchanged", "inchangé(s)"), ("failed", "en échec"),
+            ("cancelled", "annulé(s)")) if counts[status]]
+        return " · ".join(parts) or "Aucun document traité."
+
+    def _add(self, result: dict):
+        """Une ligne pour le document et, dessous, dans l'ordre : le verdict, ses
+        raisons, les étapes, les constats du contrôle, ce qui a été fait."""
+        status = result["status"]
+        mark, label = self.STATUS[status]
+        finished = status in ("done", "unchanged")
+        # Après un échec, la copie n'existe pas : c'est la source qu'on nomme.
+        path = result["out_path"] if finished else result["path"]
+        columns = [f"{mark}  {os.path.basename(path)}"] + (
+            [optimize.human_size(result["size_before"]),
+             optimize.human_size(result["size_after"]),
+             f"{optimize.gain_percent(result)} %"] if finished else ["—", "—", label])
+        item = QTreeWidgetItem(self.tree, columns)
+        self._line(item, result["summary"])
+        for note in result["notes"]:
+            self._line(item, f"   {note}")
+        if result["steps"]:
+            steps = self._line(item, optimize.steps_headline(result))
+            steps.setToolTip(0, optimize.steps_text(result))
+            for step, state in result["steps"]:
+                self._line(steps, f"{step} — {state}")
+            steps.setExpanded(status == "failed")
+        for issue in (result["report"] or {}).get("issues", []):
+            self._line(item, f"⚠  {issue}")
+        if status == "done":
+            self._add_improvements(item, result)
+        # Déplié d'emblée quand il y a quelque chose à expliquer.
+        item.setExpanded(status != "done" or result["repaired"])
+
+    def _add_improvements(self, item: QTreeWidgetItem, result: dict):
+        """Ce qui a été fait ; les données retirées sont regroupées."""
+        if not result["actions"]:
+            return
+        group = self._line(item, f"Améliorations : {len(result['actions'])}")
+        for action in result["actions"]:
+            if action not in result["cleaned"]:
+                self._line(group, f"·  {action}")
+        if result["cleaned"]:
+            removed = self._line(group, f"Éléments retirés : {len(result['cleaned'])}")
+            for line in result["cleaned"]:
+                self._line(removed, f"·  {line}")
+            removed.setExpanded(True)
+        group.setExpanded(True)
+
+    @staticmethod
+    def _line(parent: QTreeWidgetItem, text: str) -> QTreeWidgetItem:
+        """Une ligne d'arbre tronque au lieu de revenir à la ligne : l'infobulle
+        garde le texte entier."""
+        line = QTreeWidgetItem(parent, [text])
+        line.setToolTip(0, text.strip())
+        return line

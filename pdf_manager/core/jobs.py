@@ -27,7 +27,7 @@ import sys
 import traceback
 from typing import Callable, Dict
 
-import fitz  # PyMuPDF
+import pymupdf
 
 from . import document, files, ocr, optimize, pages
 
@@ -37,7 +37,7 @@ Progress = Callable[[float, str], None]      # part faite de l'élément, messag
 # --------------------------------------------------------------------------- #
 #  Un traitement par fonction : (élément, options, progression) -> résultat
 # --------------------------------------------------------------------------- #
-def _open(item: dict) -> "fitz.Document":
+def _open(item: dict) -> "pymupdf.Document":
     password = item.get("password") or ""
     if "data" in item:
         return document.open_bytes(item["data"], password)
@@ -100,7 +100,7 @@ def explain(error: Exception) -> str:
         return "Fichier introuvable : il a été déplacé ou supprimé."
     if isinstance(error, PermissionError):
         return "Accès refusé par Windows à ce fichier ou à son dossier."
-    if isinstance(error, (fitz.FileDataError, fitz.EmptyFileError)):
+    if isinstance(error, (pymupdf.FileDataError, pymupdf.EmptyFileError)):
         return "Fichier illisible : format non reconnu ou document endommagé."
     return str(error) or type(error).__name__
 

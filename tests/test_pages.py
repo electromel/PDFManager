@@ -3,14 +3,14 @@
 import itertools
 import unittest
 
-import fitz
+import pymupdf
 
 from support import (
     PASSWORD, FileCase, add_field, describe, make_encrypted, make_pdf,
-    make_restricted, make_rich_pdf, make_tagged, raw_content,
+    make_restricted, make_rich_pdf, make_signed, make_tagged, raw_content,
 )
 
-from pdf_manager import document, files, pages
+from pdf_manager.core import document, files, pages
 
 
 class PagesTest(FileCase):
@@ -108,8 +108,8 @@ class DeleteTest(PagesTest):
         répétés sur chaque page n'en font plus qu'un."""
         doc = self.open(make_pdf(self.path("a.pdf"), 3))
         for page in doc:
-            page.insert_link({"kind": fitz.LINK_URI, "uri": "https://example.com",
-                              "from": fitz.Rect(72, 130, 200, 150)})
+            page.insert_link({"kind": pymupdf.LINK_URI, "uri": "https://example.com",
+                              "from": pymupdf.Rect(72, 130, 200, 150)})
             add_field(page, "nom", (72, 200, 300, 220), value="Dupont")
         doc = document.open_bytes(document.to_bytes(doc))
         shared = [{xref for xref, *_ in page.annot_xrefs()} for page in doc]
@@ -186,7 +186,7 @@ class SplitTest(PagesTest):
 
 
 class MergeTest(PagesTest):
-    def merge(self, *names) -> "fitz.Document":
+    def merge(self, *names) -> "pymupdf.Document":
         data = pages.merge([(name, self.open(self.path(name + ".pdf"))) for name in names])
         files.write_bytes(self.path("fusion.pdf"), data)
         return self.open(self.path("fusion.pdf"))
@@ -209,7 +209,7 @@ class MergeTest(PagesTest):
                          ["A-1", "A-2", "A-3", "1", "2", "A-1", "A-2"])
         self.assertEqual(merged.metadata["author"], "Etude X")
         links = {page.number: [link.get("page") for link in page.get_links()
-                               if link["kind"] == fitz.LINK_GOTO] for page in merged}
+                               if link["kind"] == pymupdf.LINK_GOTO] for page in merged}
         self.assertEqual((links[0], links[5]), ([2], [6]))
         self.assertEqual(describe(self.path("fusion.pdf"))["champs"], 4)
 
@@ -228,12 +228,9 @@ class MergeTest(PagesTest):
 
 
 class DocumentStateTest(PagesTest):
-    def test_signed_and_restricted(self):
-        from support import make_signed
+    def test_signed(self):
         self.assertTrue(document.is_signed(self.open(make_signed(self.path("a.pdf")))))
         self.assertFalse(document.is_signed(self.open(make_rich_pdf(self.path("b.pdf")))))
-        self.assertTrue(document.is_restricted(self.open(make_restricted(self.path("c.pdf")))))
-        self.assertFalse(document.is_restricted(self.open(self.path("a.pdf"))))
 
     def test_snapshot_leaves_the_document_alone(self):
         doc = self.open(make_rich_pdf(self.path("a.pdf")))

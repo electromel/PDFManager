@@ -3,7 +3,7 @@
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 import support
 from support import PASSWORD, QtCase, make_encrypted, make_pdf
@@ -12,7 +12,7 @@ from PySide6.QtCore import QMarginsF
 from PySide6.QtGui import QPageLayout, QPageSize
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrintPreviewDialog
 
-from pdf_manager import printing
+from pdf_manager.ui import printing
 
 MM = 72 / 25.4
 
@@ -29,7 +29,7 @@ class PrintingTest(QtCase):
 
     def a4(self, name="a.pdf", pages=1, landscape=False):
         width, height = (842, 595) if landscape else (595, 842)
-        doc = fitz.open()
+        doc = pymupdf.open()
         for _ in range(pages):
             page = doc.new_page(width=width, height=height)
             page.draw_rect(page.rect + (3, 3, -3, -3), color=(1, 0, 0), width=4)
@@ -39,8 +39,8 @@ class PrintingTest(QtCase):
 
     def printed(self):
         """Emplacement de l'image sur chaque feuille imprimée."""
-        with fitz.open(self.path("out.pdf")) as out:
-            return [(page.rect, fitz.Rect(page.get_image_info()[0]["bbox"]))
+        with pymupdf.open(self.path("out.pdf")) as out:
+            return [(page.rect, pymupdf.Rect(page.get_image_info()[0]["bbox"]))
                     for page in out]
 
     def test_pages_fill_the_sheet_in_order(self):
@@ -104,8 +104,8 @@ class PrintingTest(QtCase):
         self.assertEqual((printed, failed), (3, ["b.pdf", "absent.pdf"]))
 
     def test_resolution_is_bounded(self):
-        self.assertEqual(printing._dpi_for(fitz.Rect(0, 0, 595, 842), 400), 400)
-        self.assertLess(printing._dpi_for(fitz.Rect(0, 0, 2384, 3370), 400), 400)
+        self.assertEqual(printing._dpi_for(pymupdf.Rect(0, 0, 595, 842), 400), 400)
+        self.assertLess(printing._dpi_for(pymupdf.Rect(0, 0, 2384, 3370), 400), 400)
 
 
 if __name__ == "__main__":

@@ -4,12 +4,12 @@ import os
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 import support
 from support import FileCase, make_scan
 
-from pdf_manager import document, ocr
+from pdf_manager.core import document, ocr
 
 
 def recognised(*lines, left=100, top=100, width=400, height=30) -> dict:
@@ -28,7 +28,7 @@ class TextLayerTest(unittest.TestCase):
     ZOOM = 2.5
 
     def layer(self, *lines, rotation=0, **box):
-        doc = fitz.open()
+        doc = pymupdf.open()
         self.addCleanup(doc.close)
         page = doc.new_page()
         page.set_rotation(rotation)
@@ -49,7 +49,7 @@ class TextLayerTest(unittest.TestCase):
         for rotation in (0, 90, 180, 270):
             with self.subTest(rotation):
                 page = self.layer("Bonjour", rotation=rotation)
-                word = fitz.Rect(page.get_text("words")[0][:4]) * page.rotation_matrix
+                word = pymupdf.Rect(page.get_text("words")[0][:4]) * page.rotation_matrix
                 self.assertAlmostEqual(word.x0, 100 / self.ZOOM, delta=4)
                 self.assertAlmostEqual(word.y0, 100 / self.ZOOM, delta=4)
 
@@ -62,7 +62,7 @@ class TextLayerTest(unittest.TestCase):
     def test_uncertain_words_are_dropped(self):
         data = recognised("sûr", "douteux")
         data["conf"] = ["95", "12"]
-        doc = fitz.open()
+        doc = pymupdf.open()
         page = doc.new_page()
         ocr._insert_text_layer(page, data, self.ZOOM)
         self.assertEqual(page.get_text().strip(), "sûr")

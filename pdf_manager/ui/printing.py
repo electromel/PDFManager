@@ -3,17 +3,12 @@ printing.py
 ===========
 Impression des PDF.
 
-Qt ne sait pas imprimer un PDF directement : chaque page est rendue en image
-par PyMuPDF, puis peinte sur la feuille. Ce module encapsule ce va-et-vient et
-expose deux entrées : la boîte d'impression système et l'aperçu avant
-impression.
+Qt ne sait pas imprimer un PDF directement : chaque page est rendue en image par
+PyMuPDF, puis peinte sur la feuille.
 
-Une « page à imprimer » est un couple `(document, index)`. Un même travail
-d'impression peut donc enchaîner les pages de plusieurs documents, ce qui sert
-à imprimer une sélection entière depuis la bibliothèque.
-
-Contrairement à pdf_ops.py et optimize.py, ce module dépend de Qt : imprimer
-est une opération d'interface, pas une manipulation de PDF.
+Une « page à imprimer » est un couple `(document, index)`. Un même travail peut
+donc enchaîner les pages de plusieurs documents, pour imprimer d'un coup une
+sélection de la bibliothèque.
 """
 
 from __future__ import annotations
@@ -22,17 +17,17 @@ import math
 import os
 from typing import Callable, List, Optional, Sequence, Tuple
 
-import fitz  # PyMuPDF
-
+import pymupdf
 from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QImage, QPainter, QTransform
-from PySide6.QtWidgets import QApplication, QProgressDialog
 from PySide6.QtPrintSupport import (
     QAbstractPrintDialog, QPrintDialog, QPrintPreviewDialog, QPrinter,
     QPrinterInfo,
 )
+from PySide6.QtWidgets import QApplication, QProgressDialog
 
-from . import document
+from ..core import document
+from . import dialogs, rendering
 
 #: Résolution de rendu maximale. Une imprimante annonce souvent 600 ou
 #: 1200 ppp ; rendre une A4 à 1200 ppp demanderait 420 Mo pour une seule
@@ -46,7 +41,7 @@ MAX_DPI = 400
 MAX_PIXELS = 40_000_000
 
 #: Un couple (document, index de page 0-based).
-Page = Tuple["fitz.Document", int]
+Page = Tuple["pymupdf.Document", int]
 
 
 def printers_available() -> bool:
@@ -54,7 +49,24 @@ def printers_available() -> bool:
     return bool(QPrinterInfo.availablePrinters())
 
 
-def pages_of(doc: "fitz.Document", indices: Optional[Sequence[int]] = None
+def ready(parent) -> bool:
+    """Peut-on imprimer ? Sinon, explique comment installer une imprimante."""
+    if printers_available():
+        return True
+    dialogs.warn(parent, "Aucune imprimante",
+                 "Aucune imprimante n'est installée sur ce poste.\n\n"
+                 "Ajoutez-en une dans les paramètres Windows, ou utilisez "
+                 "« Microsoft Print to PDF » pour produire un fichier.")
+    return False
+
+
+def summary(printed: int) -> str:
+    """Annonce pour la barre d'état."""
+    return (f"{printed} page(s) envoyée(s) à l'impression." if printed
+            else "Impression annulée.")
+
+
+def pages_of(doc: "pymupdf.Document", indices: Optional[Sequence[int]] = None
              ) -> List[Page]:
     """Couples (document, index) pour les pages demandées, tout le document
     si `indices` est vide."""
@@ -74,21 +86,6 @@ def _dpi_for(rect, dpi: int) -> int:
     if pixels > MAX_PIXELS:
         dpi = int(dpi * math.sqrt(MAX_PIXELS / pixels))
     return max(96, dpi)
-
-
-def _render(doc: "fitz.Document", index: int, dpi: int) -> Optional[QImage]:
-    """Rend une page en QImage, à la résolution demandée ou un peu moins."""
-    try:
-        page = doc[index]
-        zoom = _dpi_for(page.rect, dpi) / 72.0
-        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-    except Exception:
-        return None
-    image = QImage(pix.samples, pix.width, pix.height, pix.stride,
-                   QImage.Format_RGB888)
-    # QImage pointe sur la mémoire du pixmap, qui disparaît avec lui :
-    # la copie est indispensable, pas une précaution.
-    return image.copy()
 
 
 def _fit(image: QImage, target: QRect, rotate: bool) -> Tuple[QImage, QRect]:
@@ -126,8 +123,9 @@ def _paint(printer: QPrinter, pages: Sequence[Page], rotate: bool = True,
                 break
             if position and not printer.newPage():
                 break
-            image = _render(doc, index, dpi)
-            if image is None:
+            page = doc[index]
+            image = rendering.render(page, _dpi_for(page.rect, dpi) / 72)
+            if image.isNull():
                 continue          # page illisible : on saute, sans tout perdre
             if grayscale:
                 image = image.convertToFormat(QImage.Format_Grayscale8)

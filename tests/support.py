@@ -28,7 +28,7 @@ _DATA_DIR = tempfile.mkdtemp(prefix="pdfm_tests_")
 os.environ["LOCALAPPDATA"] = _DATA_DIR
 atexit.register(shutil.rmtree, _DATA_DIR, ignore_errors=True)
 
-import fitz  # noqa: E402
+import pymupdf  # noqa: E402
 
 PASSWORD = "secret"
 
@@ -50,7 +50,7 @@ def known_defect(code: str):
 # --------------------------------------------------------------------------- #
 def make_pdf(path: str, pages: int = 3, text: str = "Page {n} hello world") -> str:
     """Document simple : une ligne de texte par page."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for number in range(1, pages + 1):
         doc.new_page().insert_text((72, 72), text.format(n=number), fontsize=14)
     doc.save(path)
@@ -61,14 +61,14 @@ def make_pdf(path: str, pages: int = 3, text: str = "Page {n} hello world") -> s
 def make_rich_pdf(path: str, pages: int = 3) -> str:
     """Document qui porte tout ce qu'un enregistrement pourrait perdre :
     signets, liens, champs, pièce jointe, métadonnées, étiquettes de page."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for number in range(1, pages + 1):
         doc.new_page().insert_text((72, 72), f"Chapitre {number}", fontsize=14)
     doc.set_toc([[1, f"Chapitre {n}", n] for n in range(1, pages + 1)])
     page = doc[0]
-    page.insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(72, 100, 200, 120),
-                      "page": pages - 1, "to": fitz.Point(0, 0)})
-    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(72, 130, 200, 150),
+    page.insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 100, 200, 120),
+                      "page": pages - 1, "to": pymupdf.Point(0, 0)})
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 130, 200, 150),
                       "uri": "https://example.com"})
     add_field(page, "nom", (72, 200, 300, 220), value="Dupont")
     add_field(page, "accord", (72, 240, 90, 258), checkbox=True)
@@ -82,11 +82,11 @@ def make_rich_pdf(path: str, pages: int = 3) -> str:
 
 
 def add_field(page, name: str, rect, value: str = "", checkbox: bool = False):
-    widget = fitz.Widget()
-    widget.field_type = (fitz.PDF_WIDGET_TYPE_CHECKBOX if checkbox
-                         else fitz.PDF_WIDGET_TYPE_TEXT)
+    widget = pymupdf.Widget()
+    widget.field_type = (pymupdf.PDF_WIDGET_TYPE_CHECKBOX if checkbox
+                         else pymupdf.PDF_WIDGET_TYPE_TEXT)
     widget.field_name = name
-    widget.rect = fitz.Rect(rect)
+    widget.rect = pymupdf.Rect(rect)
     if not checkbox:
         widget.field_value = value
     page.add_widget(widget)
@@ -94,10 +94,10 @@ def add_field(page, name: str, rect, value: str = "", checkbox: bool = False):
 
 def make_encrypted(path: str, password: str = PASSWORD, pages: int = 1) -> str:
     """Document qui demande un mot de passe à l'ouverture."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for number in range(1, pages + 1):
         doc.new_page().insert_text((72, 72), f"confidentiel {number}")
-    doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw=password,
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw=password,
              owner_pw="proprietaire")
     doc.close()
     return path
@@ -105,17 +105,17 @@ def make_encrypted(path: str, password: str = PASSWORD, pages: int = 1) -> str:
 
 def make_restricted(path: str) -> str:
     """Document lisible par tous, mais dont l'impression est interdite."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     doc.new_page().insert_text((72, 72), "relevé de compte")
-    doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="",
-             owner_pw="proprietaire", permissions=fitz.PDF_PERM_ACCESSIBILITY)
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="",
+             owner_pw="proprietaire", permissions=pymupdf.PDF_PERM_ACCESSIBILITY)
     doc.close()
     return path
 
 
 def make_signed(path: str) -> str:
     """Document déclaré signé (indicateur SigFlags d'une vraie signature)."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     add_field(doc.new_page(), "nom", (72, 100, 300, 120), value="x")
     doc.xref_set_key(doc.pdf_catalog(), "AcroForm/SigFlags", "3")
     doc.save(path)
@@ -126,7 +126,7 @@ def make_signed(path: str) -> str:
 def make_tagged(path: str, pages: int = 3) -> str:
     """Document balisé pour l'accessibilité, comme ceux qu'exporte Word : la
     page n et tout ce qui la décrit contiennent le mot « secret<n> »."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for number in range(1, pages + 1):
         page = doc.new_page()
         page.insert_text((72, 72), f"texte secret{number}")
@@ -168,9 +168,9 @@ def make_scan(path: str, texts=("Le contrat est valable en Suisse",),
 
     Chaque élément de `texts` est le contenu d'une page (une ligne, ou
     plusieurs séparées par des retours à la ligne)."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     for text in texts:
-        source = fitz.open()
+        source = pymupdf.open()
         page = source.new_page()
         for row, line in enumerate(text.splitlines()):
             page.insert_text((72, 100 + row * size * 1.6), line, fontsize=size)
@@ -186,7 +186,7 @@ def make_scan(path: str, texts=("Le contrat est valable en Suisse",),
 
 def describe(path: str, password: str = "") -> dict:
     """Relève, dans le fichier, tout ce qu'un enregistrement doit conserver."""
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         locked = bool(doc.needs_pass)
         if locked and not doc.authenticate(password):
             return {"mot de passe": True, "chiffrement": True}
@@ -194,8 +194,8 @@ def describe(path: str, password: str = "") -> dict:
         return {
             "pages": doc.page_count,
             "signets": len(doc.get_toc()),
-            "liens internes": sum(k["kind"] == fitz.LINK_GOTO for k in links),
-            "liens web": sum(k["kind"] == fitz.LINK_URI for k in links),
+            "liens internes": sum(k["kind"] == pymupdf.LINK_GOTO for k in links),
+            "liens web": sum(k["kind"] == pymupdf.LINK_URI for k in links),
             "champs": sum(1 for page in doc for _ in (page.widgets() or [])),
             "pièces jointes": doc.embfile_count(),
             "titre": doc.metadata.get("title"),
@@ -221,14 +221,14 @@ def raw_content(doc) -> str:
 
 
 def page_texts(path: str) -> list:
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         return [page.get_text().strip() for page in doc]
 
 
 def added_texts(doc) -> list:
     """Textes posés sur le document avec l'outil texte, page après page."""
     return [annot.info["content"] for page in doc for annot in page.annots()
-            if annot.type[0] == fitz.PDF_ANNOT_FREE_TEXT]
+            if annot.type[0] == pymupdf.PDF_ANNOT_FREE_TEXT]
 
 
 # --------------------------------------------------------------------------- #
@@ -358,7 +358,8 @@ class Dialogs:
 def application():
     """L'unique QApplication du processus, réglée comme la vraie."""
     from PySide6.QtWidgets import QApplication
-    from pdf_manager import library, main  # noqa: F401  (modules à simuler)
+    from pdf_manager import main
+    from pdf_manager.ui import library  # noqa: F401  (modules à simuler)
     app = QApplication.instance()
     if app is None:
         app = QApplication(["tests"])
@@ -372,7 +373,8 @@ class QtCase(FileCase):
     def setUp(self):
         super().setUp()
         from PySide6.QtCore import QFile
-        from pdf_manager import ocr, tasks
+        from pdf_manager.core import ocr
+        from pdf_manager.ui import tasks
         self.app = application()
         self.dialogs = Dialogs()
         self.errors = []
@@ -448,7 +450,7 @@ class QtCase(FileCase):
 
     def library(self, *paths):
         """Fenêtre principale, avec ces documents dans la bibliothèque."""
-        from pdf_manager.library import LibraryWindow
+        from pdf_manager.ui.library import LibraryWindow
         window = LibraryWindow()
         self._windows.append(window)
         window.show()

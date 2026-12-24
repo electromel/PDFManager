@@ -1,26 +1,20 @@
 """
 icons.py
 ========
-Jeu d'icônes vectorielles (style Feather) générées à la volée depuis du SVG
-intégré : aucun fichier externe, fonctionne tel quel dans l'exécutable.
-
-Usage : icons.icon("save")  -> QIcon
+Icônes vectorielles (style Feather), dessinées depuis le SVG écrit ici : aucun
+fichier à livrer avec l'application.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QIcon, QPixmap, QPainter
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 
-try:
-    from PySide6.QtSvg import QSvgRenderer
-    _HAS_SVG = True
-except Exception:  # pragma: no cover
-    _HAS_SVG = False
+from . import theme
 
 # Corps SVG (24x24) de chaque icône.
 _ICONS = {
-    "add":        '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
     "file-plus":  '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>'
                   '<polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/>'
                   '<line x1="9" y1="15" x2="15" y2="15"/>',
@@ -88,27 +82,18 @@ _ICONS = {
                   '<rect x="6" y="13" width="12" height="9" rx="1"/>',
 }
 
-_DEFAULT_COLOR = "#243044"
 
-
-def _svg_bytes(name: str, color: str) -> QByteArray:
-    body = _ICONS.get(name, "")
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
-        f'viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="2" '
-        f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
-    )
-    return QByteArray(svg.encode("utf-8"))
-
-
-def icon(name: str, color: str = _DEFAULT_COLOR, size: int = 22) -> QIcon:
-    """Retourne un QIcon pour l'icône demandée (vide si SVG indisponible)."""
-    if not _HAS_SVG or name not in _ICONS:
+def icon(name: str, color: str = theme.ICON, size: int = 22) -> QIcon:
+    """Icône de ce nom, vide s'il n'existe pas."""
+    if name not in _ICONS:
         return QIcon()
-    renderer = QSvgRenderer(_svg_bytes(name, color))
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    renderer.render(p, QRectF(0, 0, size, size))
-    p.end()
-    return QIcon(pm)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+           f'stroke="{color}" stroke-width="2" stroke-linecap="round" '
+           f'stroke-linejoin="round">{_ICONS[name]}</svg>')
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    renderer.render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    return QIcon(pixmap)

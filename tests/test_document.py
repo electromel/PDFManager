@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 import support
 from support import (
@@ -12,7 +12,7 @@ from support import (
     make_rich_pdf,
 )
 
-from pdf_manager import document, files, pdf_ops
+from pdf_manager.core import annotations, document, files
 
 
 class FilesTest(FileCase):
@@ -98,7 +98,7 @@ class DocumentTest(FileCase):
         doc[1].set_rotation(90)
         files.write_bytes(path, document.to_bytes(doc))
         self.assertEqual(describe(path), before)
-        with fitz.open(path) as saved:
+        with pymupdf.open(path) as saved:
             self.assertEqual([page.rotation for page in saved], [0, 90, 0])
 
     def test_save_keeps_password_and_restrictions(self):
@@ -112,7 +112,7 @@ class DocumentTest(FileCase):
         limited = document.open_file(make_restricted(self.path("b.pdf")))
         saved = document.open_bytes(document.to_bytes(limited))
         self.assertTrue(saved.metadata["encryption"])
-        self.assertFalse(saved.permissions & fitz.PDF_PERM_PRINT)
+        self.assertFalse(saved.permissions & pymupdf.PDF_PERM_PRINT)
 
     def test_damaged_document_is_still_saved(self):
         """La compaction refuse certains documents que MuPDF sait pourtant
@@ -122,7 +122,7 @@ class DocumentTest(FileCase):
         damaged = document.open_bytes(document.snapshot(doc))
         with self.assertRaises(Exception):
             damaged.tobytes(**document.SAVE_OPTIONS)
-        pdf_ops.add_text_box(damaged, 0, (50, 300), "TRAVAIL")
+        annotations.add_text_box(damaged, 0, (50, 300), "TRAVAIL")
         saved = document.open_bytes(document.to_bytes(damaged))
         self.assertEqual(added_texts(saved), ["TRAVAIL"])
         self.assertEqual(len(saved.get_toc()), 3)

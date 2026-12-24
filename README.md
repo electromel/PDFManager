@@ -345,23 +345,47 @@ PDFManager/
 ├─ tessdata\                Modèles de langue embarqués
 ├─ tests\                   Tests automatisés (run.py les lance)
 └─ pdf_manager\
-   ├─ main.py       Démarrage
-   ├─ library.py    Bibliothèque + sélection + fusion + OCR + optimisation
-   ├─ viewer.py     Visionneuse + outils d'annotation (reprise, sélection de
-   │                texte, surligneur, texte, dessin, cases à cocher)
-   ├─ dialogs.py    Questions, erreurs, mot de passe
-   ├─ tasks.py      Traitements longs vus de la fenêtre : progression, annulation
-   ├─ jobs.py       Traitements longs, partie exécutée dans un autre processus
-   ├─ document.py   Ouverture et enregistrement d'un document en mémoire
-   ├─ files.py      Écriture sûre et noms des fichiers de l'utilisateur
-   ├─ pages.py      Tourner, déplacer, supprimer, copier, découper, fusionner
-   ├─ pdf_ops.py    Rendu, annotations, sélection de texte, cases à cocher
-   ├─ optimize.py   Contrôle, réparation, nettoyage et compression
-   ├─ printing.py   Impression (rendu des pages vers une imprimante Qt)
-   ├─ ocr.py        OCR Tesseract (langues writable, couche texte maison)
-   ├─ log.py        Journal des erreurs et des plantages
-   ├─ selftest.py   Autotest de l'exécutable
-   └─ flowlayout.py Galerie
+   ├─ main.py            Démarrage
+   ├─ selftest.py        Autotest de l'exécutable
+   ├─ core\              Documents, sans aucune fenêtre
+   │  ├─ document.py     Ouvrir et enregistrer un document en mémoire
+   │  ├─ files.py        Écriture sûre et noms des fichiers de l'utilisateur
+   │  ├─ pages.py        Tourner, déplacer, supprimer, copier, découper, fusionner
+   │  ├─ annotations.py  Textes, tracés et surlignages posés sur une page
+   │  ├─ forms.py        Cases à cocher des formulaires
+   │  ├─ text_layer.py   Sélection de texte et recherche
+   │  ├─ coords.py       Page affichée et page enregistrée (rotation)
+   │  ├─ inspection.py   Contrôle d'un document
+   │  ├─ optimize.py     Réparation, nettoyage et compression
+   │  ├─ ocr.py          Reconnaissance par Tesseract et couche de texte
+   │  ├─ jobs.py         Traitements longs, dans un processus séparé
+   │  └─ log.py          Journal des erreurs et des plantages
+   └─ ui\                Fenêtres
+      ├─ theme.py        Couleurs et feuille de style
+      ├─ icons.py        Icônes
+      ├─ dialogs.py      Questions, erreurs, mot de passe
+      ├─ rendering.py    Image d'une page
+      ├─ flowlayout.py   Vignettes en lignes, selon la largeur
+      ├─ tasks.py        Traitements longs : progression et annulation
+      ├─ printing.py     Impression et aperçu
+      ├─ library\        Écran principal
+      │  ├─ window.py    Fenêtre, barre d'outils, menus
+      │  ├─ gallery.py   Vignettes des documents et sélection numérotée
+      │  ├─ tabs.py      Onglets, travail non enregistré
+      │  ├─ batch.py     OCR, optimisation, fusion et impression d'un lot
+      │  └─ dialogs.py   Résultats de recherche, options et rapport d'optimisation
+      └─ viewer\         Un document ouvert
+         ├─ window.py    Onglet : enregistrement, zoom, raccourcis
+         ├─ session.py   Document en cours de modification
+         ├─ toolbar.py   Barre d'outils
+         ├─ continuous.py     Pages en continu, gestes de souris
+         ├─ thumbnails.py     Vignettes des pages
+         ├─ page_actions.py   Tourner, déplacer, couper, coller, découper
+         ├─ page_drag.py      Glisser-déposer de pages
+         ├─ tools.py          Outils : curseur, réglages, aperçu
+         ├─ annotator.py      Gestes d'annotation et menus
+         ├─ previews.py       Tracé affiché pendant un geste
+         └─ dialogs.py        Attributs d'un texte ou d'un tracé
 ```
 
 ---

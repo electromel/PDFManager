@@ -21,11 +21,10 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 import urllib.request
 from typing import Callable, List, Optional
 
-import fitz  # PyMuPDF
+import pymupdf
 
 from . import files
 
@@ -55,18 +54,11 @@ _LANGDETECT_TO_TESS = {
 # --------------------------------------------------------------------------- #
 #  Localisation du moteur Tesseract
 # --------------------------------------------------------------------------- #
-def _app_root() -> str:
-    if getattr(sys, "frozen", False):
-        return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
 def _find_tesseract() -> Optional[str]:
     """Chemin de l'exécutable tesseract (embarqué, installé, ou dans le PATH)."""
-    root = _app_root()
+    root = files.app_folder()
     candidates = [
         os.path.join(root, "tesseract", "tesseract.exe"),
-        os.path.join(root, "tesseract", "tesseract"),
         r"C:\Program Files\Tesseract-OCR\tesseract.exe",
         r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
     ]
@@ -113,7 +105,7 @@ def _source_tessdatas(tess_cmd: Optional[str]) -> List[str]:
     dirs: List[str] = []
     if tess_cmd:
         dirs.append(os.path.join(os.path.dirname(tess_cmd), "tessdata"))
-    dirs.append(os.path.join(_app_root(), "tessdata"))
+    dirs.append(os.path.join(files.app_folder(), "tessdata"))
     env = os.environ.get("TESSDATA_PREFIX")
     if env:
         dirs.append(env)
@@ -122,8 +114,6 @@ def _source_tessdatas(tess_cmd: Optional[str]) -> List[str]:
         r"C:\Program Files\Tesseract-OCR\tessdata",
         r"C:\Program Files (x86)\Tesseract-OCR\tessdata",
     ]
-    import glob
-    dirs += glob.glob("/usr/share/tesseract-ocr/*/tessdata")
     # dédoublonne en conservant l'ordre
     seen, out = set(), []
     for d in dirs:
@@ -225,8 +215,8 @@ def _detect_language(text: str) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 #  Moteur
 # --------------------------------------------------------------------------- #
-def _page_image(doc: "fitz.Document", index: int, zoom: float) -> bytes:
-    return doc[index].get_pixmap(matrix=fitz.Matrix(zoom, zoom),
+def _page_image(doc: "pymupdf.Document", index: int, zoom: float) -> bytes:
+    return doc[index].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom),
                                  alpha=False).tobytes("png")
 
 
@@ -258,7 +248,7 @@ def _columns(tsv: str) -> dict:
 # --------------------------------------------------------------------------- #
 #  Couche de texte (construite par nous -> indépendante de pdf.ttf)
 # --------------------------------------------------------------------------- #
-def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
+def _insert_text_layer(page: "pymupdf.Page", data: dict, zoom: float) -> None:
     """Écrit une couche de texte invisible, regroupée par LIGNE, à partir de la
     sortie image_to_data (recherche de phrases possible)."""
     n = len(data.get("text", []))
@@ -300,7 +290,7 @@ def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
             # aux coordonnées internes (page pivotée) et on tourne le texte
             # avec elle, sinon la couche cherchable est décalée.
             page.insert_text(
-                fitz.Point(x0, y0 + h * 0.85) * page.derotation_matrix,
+                pymupdf.Point(x0, y0 + h * 0.85) * page.derotation_matrix,
                 txt, fontsize=fontsize, render_mode=3, fontname="helv",
                 rotate=page.rotation,
             )
@@ -308,7 +298,7 @@ def _insert_text_layer(page: "fitz.Page", data: dict, zoom: float) -> None:
             continue
 
 
-def recognise(doc: "fitz.Document",
+def recognise(doc: "pymupdf.Document",
               progress: Optional[Callable[[float, str], None]] = None,
               zoom: float = 2.5, download: bool = True) -> str:
     """Ajoute au document le texte reconnu sur chaque page. Renvoie la langue.

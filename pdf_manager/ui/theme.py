@@ -1,33 +1,83 @@
 """
 theme.py
 ========
-Feuille de style (QSS) globale — Precision Tools design system.
+Couleurs et feuille de style de l'application.
 
-Palette :
-  surface-base    #ECEEF2  fond principal (gris bleuté froid)
-  surface-card    #FFFFFF  cartes / surfaces élevées
-  surface-thumb   #F4F5F8  fond des vignettes PDF
-  ink-100         #0D1526  texte principal
-  ink-60          #4B5675  texte secondaire
-  ink-30          #8F99AD  métadonnées / inactif
-  accent-navy     #1B3461  action primaire / survol spine
-  accent-gold     #B8892C  sélection / badges
-  accent-gold-bg  #FEF8EE  fond état sélectionné
-  border          #D5D9E2  trait neutre
-  status-bg       #0D1526  fond barre de statut (inversé)
+Le thème est clair, quel que soit le mode de Windows. Les couleurs sont donc
+toutes fixées ici : celles laissées au système viendraient de sa palette sombre
+(infobulles, listes déroulantes, cases à cocher) et seraient illisibles.
 """
 
-APP_QSS = """
+from __future__ import annotations
+
+from string import Template
+
+from PySide6.QtGui import QColor, QPalette
+
+BASE = "#ECEEF2"          # fond des fenêtres
+SURFACE = "#FFFFFF"       # cartes, dialogues, champs
+THUMB = "#F4F5F8"         # fond d'une vignette
+ROW = "#F7F8FA"           # une ligne sur deux dans les tableaux
+INK = "#0D1526"           # texte
+INK_SOFT = "#4B5675"      # texte secondaire
+INK_FAINT = "#8F99AD"     # indications, éléments inactifs
+NAVY = "#1B3461"          # action, élément actif
+NAVY_LIGHT = "#243E76"    # le même, survolé
+GOLD = "#B8892C"          # sélection
+GOLD_WASH = "#FEF8EE"     # fond d'un élément sélectionné
+GOLD_PALE = "#F5F2E8"     # fond du document affiché
+BORDER = "#D5D9E2"        # traits
+BORDER_STRONG = "#C8D0DB" # traits d'un élément survolé
+HOVER = "#EEF0F5"         # bouton survolé
+PRESSED = "#DDE1EB"       # bouton enfoncé
+HANDLE = "#C0C8D5"        # barres de défilement
+TAB = "#E0E3EA"           # onglet inactif
+MARK = "#AEB6C6"          # repères pendant un glisser
+RED = "#C0392B"           # « aucune couleur »
+ICON = "#243044"          # icônes
+
+
+def apply(app) -> None:
+    """Style neutre, palette claire et feuille de style."""
+    app.setStyle("Fusion")
+    app.setPalette(_palette())
+    app.setStyleSheet(Template(_QSS).substitute(
+        {name: value for name, value in globals().items() if name.isupper()}))
+
+
+def spine(color: str, background: str, border: str = BORDER) -> str:
+    """Contour d'une vignette : trait fin, tranche épaisse à gauche."""
+    return (f"background:{background};border:1px solid {border};"
+            f"border-left:4px solid {color};")
+
+
+def _palette() -> QPalette:
+    palette = QPalette()
+    for role, color in (
+            (QPalette.Window, BASE), (QPalette.WindowText, INK),
+            (QPalette.Base, SURFACE), (QPalette.AlternateBase, THUMB),
+            (QPalette.Text, INK), (QPalette.PlaceholderText, INK_FAINT),
+            (QPalette.Button, SURFACE), (QPalette.ButtonText, INK),
+            (QPalette.ToolTipBase, SURFACE), (QPalette.ToolTipText, INK),
+            (QPalette.Highlight, NAVY), (QPalette.HighlightedText, SURFACE),
+            (QPalette.Link, NAVY)):
+        palette.setColor(role, QColor(color))
+    for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
+        palette.setColor(QPalette.Disabled, role, QColor(INK_FAINT))
+    return palette
+
+
+_QSS = """
 
 * {
     font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
     font-size: 13px;
-    color: #0D1526;
+    color: $INK;
 }
 
 QMainWindow, QWidget {
-    background: #ECEEF2;
-    color: #0D1526;
+    background: $BASE;
+    color: $INK;
 }
 
 /* ═══ TOOLTIPS ═════════════════════════════════════════════════════
@@ -36,9 +86,9 @@ QMainWindow, QWidget {
    rendant les infobulles illisibles. */
 
 QToolTip {
-    background: #FFFFFF;
-    color: #0D1526;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    color: $INK;
+    border: 1px solid $BORDER;
     padding: 5px 8px;
     font-size: 12px;
 }
@@ -46,9 +96,9 @@ QToolTip {
 /* ═══ TOOLBAR ════════════════════════════════════════════════════ */
 
 QToolBar {
-    background: #FFFFFF;
+    background: $SURFACE;
     border: none;
-    border-bottom: 1px solid #D5D9E2;
+    border-bottom: 1px solid $BORDER;
     padding: 5px 12px;
     spacing: 2px;
 }
@@ -61,16 +111,16 @@ QToolBar QToolButton {
     margin: 0 1px;
     font-size: 12px;
     font-weight: 600;
-    color: #1B3461;
+    color: $NAVY;
 }
 
 QToolBar QToolButton:hover {
-    background: #EEF0F5;
-    color: #0D1526;
+    background: $HOVER;
+    color: $INK;
 }
 
 QToolBar QToolButton:pressed {
-    background: #DDE1EB;
+    background: $PRESSED;
 }
 
 /* Flèche qui donne accès aux boutons repliés : la marge ci-dessus est plus
@@ -81,13 +131,13 @@ QToolBar QToolButton#qt_toolbar_ext_button {
 
 /* Outil actif (surligneur, texte, dessin) : l'état enfoncé doit se voir. */
 QToolBar QToolButton:checked {
-    background: #1B3461;
-    color: #FFFFFF;
+    background: $NAVY;
+    color: $SURFACE;
 }
 
 QToolBar QToolButton:checked:hover {
-    background: #243E76;
-    color: #FFFFFF;
+    background: $NAVY_LIGHT;
+    color: $SURFACE;
 }
 
 QToolBar QToolButton::menu-indicator {
@@ -96,8 +146,8 @@ QToolBar QToolButton::menu-indicator {
 }
 
 #ModeSwitch, #ToolSwitch {
-    background: #EEF0F5;
-    border: 1px solid #D5D9E2;
+    background: $HOVER;
+    border: 1px solid $BORDER;
     border-radius: 2px;
 }
 
@@ -110,12 +160,12 @@ QToolBar QToolButton::menu-indicator {
 }
 
 #ModeSwitch QToolButton:hover, #ToolSwitch QToolButton:hover {
-    background: #DDE1EB;
+    background: $PRESSED;
 }
 
 #ModeSwitch QToolButton:checked, #ToolSwitch QToolButton:checked {
-    background: #1B3461;
-    color: #FFFFFF;
+    background: $NAVY;
+    color: $SURFACE;
 }
 
 /* Bloc des outils d'annotation : la flèche du menu reste discrète. */
@@ -126,14 +176,14 @@ QToolBar QToolButton::menu-indicator {
 }
 
 QToolBar QLabel {
-    color: #4B5675;
+    color: $INK_SOFT;
     font-weight: 600;
     font-size: 11px;
     padding: 0 4px;
 }
 
 QToolBar::separator {
-    background: #D5D9E2;
+    background: $BORDER;
     width: 1px;
     margin: 5px 6px;
 }
@@ -141,44 +191,44 @@ QToolBar::separator {
 /* ═══ INPUTS ══════════════════════════════════════════════════════ */
 
 QComboBox {
-    background: #FFFFFF;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    border: 1px solid $BORDER;
     border-radius: 2px;
     padding: 6px 10px;
     min-height: 20px;
-    color: #0D1526;
+    color: $INK;
 }
 
-QComboBox:hover { border-color: #1B3461; }
+QComboBox:hover { border-color: $NAVY; }
 QComboBox::drop-down { border: none; width: 20px; }
 
 /* Liste déroulante : couleurs explicites (sinon palette système sombre). */
 QComboBox QAbstractItemView {
-    background: #FFFFFF;
-    color: #0D1526;
-    border: 1px solid #D5D9E2;
-    selection-background-color: #EEF0F5;
-    selection-color: #0D1526;
+    background: $SURFACE;
+    color: $INK;
+    border: 1px solid $BORDER;
+    selection-background-color: $HOVER;
+    selection-color: $INK;
 }
 
 QLineEdit {
-    background: #FFFFFF;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    border: 1px solid $BORDER;
     border-radius: 2px;
     padding: 6px 10px;
-    color: #0D1526;
-    selection-background-color: #1B3461;
+    color: $INK;
+    selection-background-color: $NAVY;
 }
 
 QLineEdit:focus {
-    border-color: #1B3461;
+    border-color: $NAVY;
 }
 
 /* ═══ BUTTONS ══════════════════════════════════════════════════════ */
 
 QPushButton {
-    background: #1B3461;
-    color: #FFFFFF;
+    background: $NAVY;
+    color: $SURFACE;
     border: none;
     border-radius: 2px;
     padding: 8px 16px;
@@ -186,8 +236,8 @@ QPushButton {
     font-size: 12px;
 }
 
-QPushButton:hover { background: #243E76; }
-QPushButton:pressed { background: #0D1526; }
+QPushButton:hover { background: $NAVY_LIGHT; }
+QPushButton:pressed { background: $INK; }
 
 /* ═══ SCROLL BARS ══════════════════════════════════════════════════ */
 
@@ -200,12 +250,12 @@ QScrollBar:vertical {
 }
 
 QScrollBar::handle:vertical {
-    background: #C0C8D5;
+    background: $HANDLE;
     border-radius: 3px;
     min-height: 28px;
 }
 
-QScrollBar::handle:vertical:hover { background: #8F99AD; }
+QScrollBar::handle:vertical:hover { background: $INK_FAINT; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
 QScrollBar:horizontal {
@@ -215,24 +265,24 @@ QScrollBar:horizontal {
 }
 
 QScrollBar::handle:horizontal {
-    background: #C0C8D5;
+    background: $HANDLE;
     border-radius: 3px;
     min-width: 28px;
 }
 
-QScrollBar::handle:horizontal:hover { background: #8F99AD; }
+QScrollBar::handle:horizontal:hover { background: $INK_FAINT; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 
 /* ═══ LIST (vignettes viewer) ══════════════════════════════════════ */
 
 QListWidget {
-    background: #ECEEF2;
+    background: $BASE;
     border: none;
     outline: 0;
 }
 
 QListWidget::item {
-    color: #0D1526;
+    color: $INK;
     border: 1px solid transparent;
     border-radius: 1px;
     padding: 6px;
@@ -240,17 +290,17 @@ QListWidget::item {
 }
 
 QListWidget::item:selected {
-    background: #FEF8EE;
-    border: 1px solid #B8892C;
-    color: #0D1526;
+    background: $GOLD_WASH;
+    border: 1px solid $GOLD;
+    color: $INK;
 }
 
 /* ═══ STATUS BAR (inversé) ═════════════════════════════════════════ */
 
 QStatusBar {
-    background: #0D1526;
+    background: $INK;
     border-top: none;
-    color: #8F99AD;
+    color: $INK_FAINT;
     font-size: 11px;
     padding: 2px 8px;
 }
@@ -259,16 +309,16 @@ QStatusBar {
 
 QTabWidget::pane {
     border: none;
-    background: #FFFFFF;
+    background: $SURFACE;
 }
 
 QTabBar {
-    background: #ECEEF2;
+    background: $BASE;
 }
 
 QTabBar::tab {
-    background: #E0E3EA;
-    color: #4B5675;
+    background: $TAB;
+    color: $INK_SOFT;
     border: none;
     border-top: 2px solid transparent;
     border-radius: 0;
@@ -280,15 +330,15 @@ QTabBar::tab {
 }
 
 QTabBar::tab:selected {
-    background: #FFFFFF;
-    color: #0D1526;
-    border-top: 2px solid #1B3461;
+    background: $SURFACE;
+    color: $INK;
+    border-top: 2px solid $NAVY;
     font-weight: 600;
 }
 
 QTabBar::tab:hover:!selected {
-    background: #D5D9E2;
-    color: #0D1526;
+    background: $BORDER;
+    color: $INK;
 }
 
 /* ═══ CASES À COCHER / BOUTONS RADIO ═══════════════════════════════
@@ -297,7 +347,7 @@ QTabBar::tab:hover:!selected {
 
 QCheckBox, QRadioButton {
     background: transparent;
-    color: #0D1526;
+    color: $INK;
     spacing: 8px;
     padding: 2px 0;
 }
@@ -305,34 +355,34 @@ QCheckBox, QRadioButton {
 QCheckBox::indicator, QRadioButton::indicator {
     width: 15px;
     height: 15px;
-    background: #FFFFFF;
-    border: 1px solid #8F99AD;
+    background: $SURFACE;
+    border: 1px solid $INK_FAINT;
 }
 
 QCheckBox::indicator { border-radius: 2px; }
 QRadioButton::indicator { border-radius: 8px; }
 
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {
-    border-color: #1B3461;
+    border-color: $NAVY;
 }
 
 QCheckBox::indicator:checked, QRadioButton::indicator:checked {
-    background: #1B3461;
-    border-color: #1B3461;
+    background: $NAVY;
+    border-color: $NAVY;
 }
 
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {
-    background: #ECEEF2;
-    border-color: #D5D9E2;
+    background: $BASE;
+    border-color: $BORDER;
 }
 
-QCheckBox:disabled, QRadioButton:disabled { color: #8F99AD; }
+QCheckBox:disabled, QRadioButton:disabled { color: $INK_FAINT; }
 
 /* ═══ GROUPES ══════════════════════════════════════════════════════ */
 
 QGroupBox {
-    background: #FFFFFF;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    border: 1px solid $BORDER;
     border-radius: 2px;
     margin-top: 14px;
     padding: 12px 14px 12px 14px;
@@ -344,7 +394,7 @@ QGroupBox::title {
     subcontrol-position: top left;
     left: 10px;
     padding: 0 6px;
-    color: #4B5675;
+    color: $INK_SOFT;
     font-size: 11px;
     text-transform: uppercase;
 }
@@ -356,29 +406,29 @@ QGroupBox QLabel { background: transparent; }
 /* ═══ ARBRE (rapport d'optimisation) ═══════════════════════════════ */
 
 QTreeWidget {
-    background: #FFFFFF;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    border: 1px solid $BORDER;
     border-radius: 2px;
     outline: 0;
-    alternate-background-color: #F7F8FA;
+    alternate-background-color: $ROW;
 }
 
 QTreeWidget::item {
-    color: #0D1526;
+    color: $INK;
     padding: 4px 2px;
     border: none;
 }
 
 QTreeWidget::item:selected {
-    background: #EEF0F5;
-    color: #0D1526;
+    background: $HOVER;
+    color: $INK;
 }
 
 QHeaderView::section {
-    background: #F4F5F8;
-    color: #4B5675;
+    background: $THUMB;
+    color: $INK_SOFT;
     border: none;
-    border-bottom: 1px solid #D5D9E2;
+    border-bottom: 1px solid $BORDER;
     padding: 6px 8px;
     font-size: 11px;
     font-weight: 600;
@@ -386,43 +436,43 @@ QHeaderView::section {
 
 /* ═══ DIALOGS ══════════════════════════════════════════════════════ */
 
-QMessageBox, QProgressDialog, QDialog { background: #FFFFFF; }
+QMessageBox, QProgressDialog, QDialog { background: $SURFACE; }
 
 /* Barre de progression (OCR) : couleurs explicites, indépendantes du
    mode sombre de Windows. */
 QProgressBar {
-    background: #EEF0F5;
-    border: 1px solid #D5D9E2;
+    background: $HOVER;
+    border: 1px solid $BORDER;
     border-radius: 2px;
     text-align: center;
-    color: #0D1526;
+    color: $INK;
     min-height: 16px;
 }
 
-QProgressBar::chunk { background: #1B3461; }
+QProgressBar::chunk { background: $NAVY; }
 
 /* ═══ MENUS ════════════════════════════════════════════════════════ */
 
 QMenu {
-    background: #FFFFFF;
-    border: 1px solid #D5D9E2;
+    background: $SURFACE;
+    border: 1px solid $BORDER;
     border-radius: 0;
     padding: 4px 0;
 }
 
 QMenu::item { padding: 7px 20px; border-radius: 0; }
-QMenu::item:selected { background: #EEF0F5; color: #0D1526; }
+QMenu::item:selected { background: $HOVER; color: $INK; }
 
 QMenu::separator {
     height: 1px;
-    background: #E0E3EA;
+    background: $TAB;
     margin: 3px 8px;
 }
 
 /* ═══ SPLITTER ══════════════════════════════════════════════════════ */
 
 QSplitter::handle {
-    background: #D5D9E2;
+    background: $BORDER;
     width: 1px;
 }
 """

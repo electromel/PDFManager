@@ -6,17 +6,13 @@ import sys
 import unittest
 from unittest import mock
 
-from support import ROOT, FileCase, QtCase, make_pdf
+from support import ROOT, FileCase, QtCase
 
-from pdf_manager import main, ocr, selftest
+from pdf_manager import main, selftest
+from pdf_manager.core import ocr
 
 
-class ArgumentsTest(QtCase):
-    def test_only_existing_pdf_files(self):
-        path = make_pdf(self.path("Été 2026.PDF"))
-        found = main._pdf_args(["--option", path, self.path("absent.pdf"), __file__])
-        self.assertEqual(found, [os.path.abspath(path)])
-
+class SetupTest(QtCase):
     def test_unexpected_error_is_shown_and_logged(self):
         previous = sys.excepthook
         try:
@@ -35,13 +31,27 @@ class ArgumentsTest(QtCase):
         self.assertFalse(self.app.windowIcon().isNull())
 
 
+class LayersTest(unittest.TestCase):
+    def test_core_needs_no_interface(self):
+        """`core` traite des documents sans fenêtre ni Qt : c'est ce que charge
+        le processus des traitements longs."""
+        code = ("import importlib, pkgutil, sys; from pdf_manager import core\n"
+                "for module in pkgutil.iter_modules(core.__path__):\n"
+                "    importlib.import_module('pdf_manager.core.' + module.name)\n"
+                "print([name for name in sys.modules if name.startswith("
+                "('PySide6', 'pdf_manager.ui'))])")
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, timeout=30,
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout.strip(), "[]", done.stderr)
+
+
 class JournalTest(FileCase):
     """Journal d'une session, puis trace d'un plantage natif au démarrage
     suivant. Chaque session est un vrai processus."""
 
     def session(self, code: str) -> str:
         subprocess.run(
-            [sys.executable, "-c", "import ctypes\nfrom pdf_manager import log\n"
+            [sys.executable, "-c", "import ctypes\nfrom pdf_manager.core import log\n"
              "log.start()\n" + code],
             cwd=ROOT, env={**os.environ, "LOCALAPPDATA": self.dir}, timeout=30,
             capture_output=True)

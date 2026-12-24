@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-import fitz
+import pymupdf
 
 from support import (
     PASSWORD, QtCase, added_texts, describe, make_encrypted, make_pdf,
@@ -16,7 +16,8 @@ from PySide6.QtGui import QCloseEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QTreeWidget
 
-from pdf_manager import document, pdf_ops, printing
+from pdf_manager.core import annotations, document
+from pdf_manager.ui import printing
 
 REMOVE = "Retirer des documents"
 UNSAVED = "Modifications non enregistrées"
@@ -34,24 +35,25 @@ class LibraryCase(QtCase):
 
     def names(self) -> list:
         """Vignettes affichées, dans l'ordre de l'écran."""
-        flow = self.window.flow
+        flow = self.window.gallery._flow
         return [flow.itemAt(i).widget().name_label.text() for i in range(flow.count())]
+
+    def card(self, path):
+        return self.window.gallery._cards[path]
 
     def badges(self) -> dict:
         return {os.path.basename(path): card.badge.text()
-                for path, card in self.window._cards.items()
+                for path, card in self.window.gallery._cards.items()
                 if not card.badge.isHidden()}
 
     def choose(self, *paths):
-        self.window.clear_selection()
-        for path in paths:
-            self.window.toggle_selection(path)
+        self.window.gallery.select(paths)
 
     def edit(self, path):
         """Ouvre un document et y pose un texte, sans l'enregistrer."""
         panel = self.viewer(path, self.window)
-        pdf_ops.add_text_box(panel.doc, 0, (50, 300), "TRAVAIL")
-        panel._mark_dirty()
+        panel.session.edit(
+            lambda doc: annotations.add_text_box(doc, 0, (50, 300), "TRAVAIL"), page=0)
         return panel
 
     def drop(self, *paths):
@@ -81,38 +83,44 @@ class ListTest(LibraryCase):
         with open(self.path("d.pdf"), "wb") as f:
             f.write(b"pas un pdf")
         window = self.open_library(self.a, self.b, locked, self.path("d.pdf"))
-        self.wait_until(lambda: not window._thumb_queue)
-        card = window._cards[self.b]
-        self.assertFalse(card.thumb.pixmap().isNull())
-        self.assertEqual(card.pages_label.text(), "2 page(s)")
-        self.assertIn("Protégé", window._cards[locked].thumb.text())
-        self.assertIn("illisible", window._cards[self.path("d.pdf")].thumb.text())
+        self.wait_until(lambda: not window.gallery._to_load)
+        self.assertFalse(self.card(self.b).thumb.pixmap().isNull())
+        self.assertEqual(self.card(self.b).pages_label.text(), "2 page(s)")
+        self.assertIn("Protégé", self.card(locked).thumb.text())
+        self.assertIn("illisible", self.card(self.path("d.pdf")).thumb.text())
 
     def test_numbered_selection(self):
-        window = self.open_library()
+        self.open_library()
         for path in (self.b, self.a):
-            QTest.mouseClick(window._cards[path], Qt.LeftButton)
+            QTest.mouseClick(self.card(path), Qt.LeftButton)
         self.assertEqual(self.badges(), {"b.pdf": "1", "a.pdf": "2"})
-        QTest.mouseClick(window._cards[self.b], Qt.LeftButton)
+        QTest.mouseClick(self.card(self.b), Qt.LeftButton)
         self.assertEqual(self.badges(), {"a.pdf": "1"})
 
     def test_select_all_twice(self):
         window = self.open_library()
-        window.act_select_all.trigger()
+        window.select_all_action.trigger()
         self.assertEqual(self.badges(), {"a.pdf": "1", "b.pdf": "2"})
-        window.act_select_all.trigger()
+        window.select_all_action.trigger()
         self.assertEqual(self.badges(), {})
 
     def test_actions_need_a_selection(self):
         window = self.open_library()
-        for action, title in ((window.ocr_selection, "OCR"),
-                              (window.optimize_selection, "Optimiser"),
-                              (window.print_selection, "Imprimer"),
-                              (window.merge_selection, "Fusion"),
-                              (window.remove_selected, "Aucune sélection")):
+        for action, title in ((window.recognise, "OCR"), (window.optimise, "Optimiser"),
+                              (window.print, "Imprimer"), (window.merge, "Fusion"),
+                              (window.open_selected, "Ouvrir"),
+                              (window.remove, "Aucune sélection")):
             with self.subTest(title):
                 action()
                 self.assertEqual(self.dialogs.last()[:2], ("information", title))
+
+
+    def test_documents_opened_from_outside(self):
+        """« Ouvrir avec » : seuls les PDF qui existent, un onglet chacun."""
+        window = self.open_library(self.a)
+        window.open_files([self.b, self.path("absent.pdf"), __file__])
+        self.assertEqual(self.names(), ["a.pdf", "b.pdf"])
+        self.assertEqual([window.tabs.tabText(0), window.tabs.count()], ["b.pdf", 1])
 
 
 class FileActionsTest(LibraryCase):
@@ -120,7 +128,7 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.choose(self.a)
         self.dialogs.answers[REMOVE] = "Retirer de la liste"
-        self.window.remove_selected()
+        self.window.remove()
         self.assertEqual(self.names(), ["b.pdf"])
         self.assertTrue(os.path.isfile(self.a))
 
@@ -128,10 +136,10 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.viewer(self.a, self.window)
         self.dialogs.answers[REMOVE] = "Annuler"
-        self.window._remove_paths([self.a])
+        self.window._remove([self.a])
         self.assertTrue(os.path.isfile(self.a))
         self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
-        self.window._remove_paths([self.a])
+        self.window._remove([self.a])
         self.assertEqual(self.recycled, ["a.pdf"])
         self.assertEqual((self.names(), self.window.tabs.count()), (["b.pdf"], 0))
 
@@ -139,7 +147,7 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.edit(self.a)
         self.dialogs.answers = {REMOVE: "Mettre à la corbeille", UNSAVED: "Annuler"}
-        self.window._remove_paths([self.a, self.b])
+        self.window._remove([self.a, self.b])
         self.assertEqual(self.recycled, ["b.pdf"])
         self.assertEqual((self.names(), self.window.tabs.count()), (["a.pdf"], 1))
 
@@ -147,7 +155,7 @@ class FileActionsTest(LibraryCase):
         self.open_library()
         self.dialogs.answers[REMOVE] = "Mettre à la corbeille"
         with open(self.a, "rb"):
-            self.window._remove_paths([self.a, self.b])
+            self.window._remove([self.a, self.b])
         self.assertEqual(self.dialogs.last()[1], "Suppression incomplète")
         self.assertIn("a.pdf", self.dialogs.last()[2])
         self.assertEqual((self.names(), self.files()), (["a.pdf"], ["a.pdf"]))
@@ -155,7 +163,7 @@ class FileActionsTest(LibraryCase):
     def rename(self, name):
         self.dialogs.inputs = [name]
         self.dialogs.menu = "Renommer"
-        self.window._card_context_menu(self.a, None)
+        self.window.gallery.menuRequested.emit(self.a, None)
 
     def test_rename(self):
         self.open_library()
@@ -190,7 +198,7 @@ class FileActionsTest(LibraryCase):
         self.rename("c")
         self.assertEqual(self.window.tabs.tabText(0), "c.pdf*")
         self.assertEqual(self.window.tabs.tabToolTip(0), self.path("c.pdf"))
-        self.window.open_viewer(self.path("c.pdf"))
+        self.window.open_document(self.path("c.pdf"))
         self.assertEqual(self.window.tabs.count(), 1)
         self.assertTrue(panel.save())
         self.assertEqual(self.files(), ["b.pdf", "c.pdf"])
@@ -202,7 +210,7 @@ class SearchTest(LibraryCase):
         self.dialogs.forms["SearchResultsDialog"] = lambda dialog: shown.extend(
             dialog.list.item(i).text() for i in range(dialog.list.count()))
         self.window.search_edit.setText(query)
-        self.window.search_selection()
+        self.window.search()
         return shown
 
     def test_results(self):
@@ -224,10 +232,10 @@ class SearchTest(LibraryCase):
     def test_double_click_opens_the_document(self):
         self.open_library()
         self.choose(self.a)
-        self.dialogs.forms["SearchResultsDialog"] = lambda dialog: dialog._open(
-            dialog.list.item(0))
+        self.dialogs.forms["SearchResultsDialog"] = lambda dialog: (
+            dialog.list.itemDoubleClicked.emit(dialog.list.item(0)))
         self.window.search_edit.setText("contrat")
-        self.window.search_selection()
+        self.window.search()
         self.assertEqual(self.window.tabs.tabText(0), "a.pdf")
 
 
@@ -238,7 +246,7 @@ class MergeTest(LibraryCase):
         self.choose(*(paths or (self.b, self.a)))
         self.dialogs.save_path = self.path("fusion")
         self.dialogs.answers[self.DONE] = sources
-        self.window.merge_selection()
+        self.window.merge()
 
     def test_selection_order_is_kept(self):
         self.open_library()
@@ -266,17 +274,17 @@ class MergeTest(LibraryCase):
         self.choose(self.a, self.b)
         self.dialogs.save_path = self.a
         self.dialogs.answers[self.DONE] = "Les mettre à la corbeille"
-        self.window.merge_selection()
+        self.window.merge()
         self.assertEqual(self.recycled, ["b.pdf"])
         self.assertEqual(len(page_texts(self.a)), 3)
 
     def test_cancelled(self):
         self.open_library()
         self.choose(self.a, self.b)
-        self.window.merge_selection()                 # aucun nom choisi
+        self.window.merge()                 # aucun nom choisi
         self.during_task(lambda box: box.canceled.emit())
         self.dialogs.save_path = self.path("bloque.pdf")
-        self.window.merge_selection()
+        self.window.merge()
         self.assertEqual(self.files(), ["a.pdf", "b.pdf"])
 
     def test_unsaved_changes(self):
@@ -290,7 +298,7 @@ class MergeTest(LibraryCase):
                 merged = self.path("fusion.pdf")
                 self.assertEqual(os.path.exists(merged), present is not None)
                 if present is not None:
-                    with fitz.open(merged) as doc:
+                    with pymupdf.open(merged) as doc:
                         self.assertEqual(added_texts(doc) == ["TRAVAIL"], present)
                     os.remove(merged)
 
@@ -310,7 +318,7 @@ class MergeTest(LibraryCase):
         self.choose(self.a, self.b)
         self.dialogs.save_path = self.path("echec.pdf")
         with self.assertLogs("pdf_manager", "ERROR"):
-            self.window.merge_selection()
+            self.window.merge()
         self.assertEqual(self.dialogs.last()[:2], ("critical", "Fusion"))
 
 
@@ -322,7 +330,7 @@ class BatchTest(LibraryCase):
     def run_ocr(self, *paths, answer=REPLACE):
         self.dialogs.answers["OCR"] = answer
         self.choose(*paths)
-        self.window.ocr_selection()
+        self.window.recognise()
 
     def assertRecognised(self, path, expected=True):
         self.assertEqual("TEXTE RECONNU" in page_texts(path)[0], expected)
@@ -390,14 +398,14 @@ class BatchTest(LibraryCase):
         self.dialogs.answers[UNSAVED] = "Annuler"
         self.run_ocr(self.a)
         self.assertRecognised(self.a, False)
-        self.assertEqual(added_texts(panel.doc), ["TRAVAIL"])
+        self.assertEqual(added_texts(panel.session.doc), ["TRAVAIL"])
         self.dialogs.answers[UNSAVED] = "Enregistrer et continuer"
         self.run_ocr(self.a)
-        with fitz.open(self.a) as doc:
+        with pymupdf.open(self.a) as doc:
             self.assertEqual(added_texts(doc), ["TRAVAIL"])
         # L'onglet reste ouvert et montre la nouvelle version.
-        self.assertIn("TEXTE RECONNU", panel.doc[0].get_text())
-        self.assertFalse(panel.modified)
+        self.assertIn("TEXTE RECONNU", panel.session.doc[0].get_text())
+        self.assertFalse(panel.session.modified)
 
     def test_signed_documents(self):
         signed = make_signed(self.path("c.pdf"))
@@ -422,7 +430,7 @@ class BatchTest(LibraryCase):
             OptimizeReportDialog=lambda dialog: shown.extend(
                 self.lines(dialog.findChild(QTreeWidget).invisibleRootItem())))
         self.choose(*paths)
-        self.window.optimize_selection()
+        self.window.optimise()
         return shown
 
     def lines(self, item):
@@ -442,7 +450,7 @@ class BatchTest(LibraryCase):
 
     def test_optimize_copies(self):
         self.open_library()
-        self.run_optimize(self.a, radio_copy=True)
+        self.run_optimize(self.a, copy_radio=True)
         self.assertEqual(self.files(), ["a.pdf", "a_optimise.pdf", "b.pdf"])
 
     def test_optimize_reports_crash_and_cancel(self):
@@ -465,13 +473,13 @@ class BatchTest(LibraryCase):
         self.assertEqual(self.run_optimize(self.a), [])
         with open(self.a, "rb") as f:
             self.assertEqual(f.read(), before)
-        self.assertEqual(added_texts(panel.doc), ["TRAVAIL"])
+        self.assertEqual(added_texts(panel.session.doc), ["TRAVAIL"])
 
     def test_optimize_cancelled_dialog(self):
         self.open_library()
         self.dialogs.forms["OptimizeDialog"] = lambda dialog: 0
         self.choose(self.a)
-        self.window.optimize_selection()
+        self.window.optimise()
         self.assertEqual(self.dialogs.titles("dialog"), ["Optimiser les PDF"])
 
 
@@ -487,7 +495,7 @@ class PrintTest(LibraryCase):
             return 3, list(failed)
         with mock.patch.object(printing, "printers_available", lambda: True), \
                 mock.patch.object(printing, "print_files", engine):
-            self.window.print_selection()
+            self.window.print()
         return jobs
 
     def test_selection_in_order(self):
@@ -509,43 +517,43 @@ class PrintTest(LibraryCase):
         self.open_library()
         self.choose(self.a)
         with mock.patch.object(printing, "printers_available", lambda: False):
-            self.window.print_selection()
+            self.window.print()
         self.assertEqual(self.dialogs.last()[1], "Aucune imprimante")
 
 
 class TabsTest(LibraryCase):
     def test_one_tab_per_document(self):
         window = self.open_library()
-        QTest.mouseDClick(window._cards[self.a], Qt.LeftButton)
-        window.open_viewer(self.b)
-        window.open_viewer(self.a.replace("\\", "/"))
+        QTest.mouseDClick(self.card(self.a), Qt.LeftButton)
+        window.open_document(self.b)
+        window.open_document(self.a.replace("\\", "/"))
         self.assertEqual(window.tabs.count(), 2)
         self.assertEqual(window.tabs.currentIndex(), 0)
-        self.assertTrue(window._cards[self.a]._active)
+        self.assertTrue(self.card(self.a)._active)
 
     def test_closing_an_edited_tab(self):
         window = self.open_library()
-        self.edit(self.a)
+        panel = self.edit(self.a)
         self.dialogs.answers[UNSAVED] = "Annuler"
-        self.assertFalse(window._close_tab(0))
+        self.assertFalse(window.tabs.close_panel(panel))
         self.dialogs.answers[UNSAVED] = "Enregistrer"
-        self.assertTrue(window._close_tab(0))
-        with fitz.open(self.a) as doc:
+        self.assertTrue(window.tabs.close_panel(panel))
+        with pymupdf.open(self.a) as doc:
             self.assertEqual(added_texts(doc), ["TRAVAIL"])
         self.assertEqual(window.tabs.count(), 0)
         self.assertEqual(self.badges(), {"a.pdf": "1"})
 
     def test_context_menu(self):
         window = self.open_library()
-        window.open_viewer(self.a)
-        window.open_viewer(self.b)
+        window.open_document(self.a)
+        window.open_document(self.b)
         spot = window.tabs.tabBar().tabRect(0).center()
         self.dialogs.menu = "Fermer le fichier courant"
-        window._tab_context_menu(spot)
+        window.tabs.tabBar().customContextMenuRequested.emit(spot)
         self.assertEqual([window.tabs.tabText(0), window.tabs.count()], ["b.pdf", 1])
-        window.open_viewer(self.a)
+        window.open_document(self.a)
         self.dialogs.menu = "Fermer tous"
-        window._tab_context_menu(spot)
+        window.tabs.tabBar().customContextMenuRequested.emit(spot)
         self.assertEqual(window.tabs.count(), 0)
 
     def test_quitting_with_unsaved_work(self):
@@ -566,7 +574,7 @@ class TabsTest(LibraryCase):
         self.during_task(lambda _box: window.close())
         self.dialogs.answers["OCR"] = BatchTest.REPLACE
         self.choose(stuck)
-        window.ocr_selection()
+        window.recognise()
         self.assertFalse(window.isVisible())
         self.assertEqual(self.files(), ["a.pdf", "b.pdf", "bloque.pdf"])
 

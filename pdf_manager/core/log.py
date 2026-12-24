@@ -17,7 +17,8 @@ import logging.handlers
 import os
 import platform
 
-from . import __version__, files
+from .. import __version__
+from . import files
 
 logger = logging.getLogger("pdf_manager")
 

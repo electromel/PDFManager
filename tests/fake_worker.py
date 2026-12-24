@@ -15,7 +15,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from pdf_manager import files, jobs, ocr  # noqa: E402
+from pdf_manager.core import files, jobs, ocr  # noqa: E402
 
 
 def recognise(doc, progress, **_options):

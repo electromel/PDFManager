@@ -3,7 +3,7 @@ tasks.py
 ========
 Traitements longs vus de la fenêtre : lancement, progression, annulation.
 
-Le travail se fait dans un processus séparé (voir `jobs.py`). `run` montre une
+Le travail se fait dans un processus séparé (voir `core/jobs.py`). `run` montre une
 progression annulable et rend la main une fois tout terminé.
 """
 
@@ -19,9 +19,9 @@ from typing import List, NamedTuple, Optional, Tuple
 from PySide6.QtCore import QEventLoop, QObject, QProcess, Qt, Signal
 from PySide6.QtWidgets import QProgressDialog, QWidget
 
-from . import files
-from .jobs import pack
-from .log import logger
+from ..core import files
+from ..core.jobs import pack
+from ..core.log import logger
 
 CRASHED = "Le traitement s'est arrêté de façon inattendue sur ce document."
 NOT_STARTED = "Le traitement n'a pas pu démarrer."
@@ -36,8 +36,7 @@ def command() -> Tuple[str, List[str]]:
     """Programme et arguments du processus de traitement."""
     if getattr(sys, "frozen", False):
         return sys.executable, ["--tache"]
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return sys.executable, [os.path.join(root, "run.py"), "--tache"]
+    return sys.executable, [os.path.join(files.app_folder(), "run.py"), "--tache"]
 
 
 # --------------------------------------------------------------------------- #

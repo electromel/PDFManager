@@ -10,7 +10,7 @@ enregistrement impossible laisse le travail en cours intact.
 
 from __future__ import annotations
 
-import fitz  # PyMuPDF
+import pymupdf
 
 
 class PasswordError(ValueError):
@@ -25,31 +25,31 @@ SAVE_OPTIONS = {
     "deflate_images": True,
     "deflate_fonts": True,
     "clean": True,
-    "encryption": fitz.PDF_ENCRYPT_KEEP,
+    "encryption": pymupdf.PDF_ENCRYPT_KEEP,
 }
 
 
-def open_bytes(data: bytes, password: str = "") -> "fitz.Document":
+def open_bytes(data: bytes, password: str = "") -> "pymupdf.Document":
     """Ouvre un PDF contenu en mémoire. Lève `PasswordError` si besoin."""
-    doc = fitz.open(stream=data, filetype="pdf")
+    doc = pymupdf.open(stream=data, filetype="pdf")
     if doc.needs_pass and not doc.authenticate(password):
         doc.close()
         raise PasswordError("Mot de passe manquant ou incorrect.")
     return doc
 
 
-def open_file(path: str, password: str = "") -> "fitz.Document":
+def open_file(path: str, password: str = "") -> "pymupdf.Document":
     """Ouvre un fichier PDF sans le verrouiller."""
     with open(path, "rb") as f:
         return open_bytes(f.read(), password)
 
 
-def snapshot(doc: "fitz.Document") -> bytes:
+def snapshot(doc: "pymupdf.Document") -> bytes:
     """Copie fidèle et rapide de l'état courant, sans rien changer à `doc`."""
-    return doc.tobytes(encryption=fitz.PDF_ENCRYPT_KEEP)
+    return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
 
 
-def to_bytes(doc: "fitz.Document") -> bytes:
+def to_bytes(doc: "pymupdf.Document") -> bytes:
     """Le document entier, compressé, avec tout ce qu'il porte : signets,
     liens, champs, pièces jointes, étiquettes de page et protection.
 
@@ -63,13 +63,8 @@ def to_bytes(doc: "fitz.Document") -> bytes:
         return snapshot(doc)
 
 
-def is_signed(doc: "fitz.Document") -> bool:
+def is_signed(doc: "pymupdf.Document") -> bool:
     """Le document porte-t-il une signature électronique ? La réécriture d'un
     document signé rend sa signature invalide."""
     flags = doc.get_sigflags()               # -1 : pas de formulaire
     return flags > 0 and bool(flags & 2)     # « ajouts seulement »
-
-
-def is_restricted(doc: "fitz.Document") -> bool:
-    """Le document est-il chiffré, avec ou sans mot de passe à l'ouverture ?"""
-    return bool(doc.needs_pass or (doc.metadata or {}).get("encryption"))

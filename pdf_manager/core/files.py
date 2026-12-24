@@ -13,6 +13,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import sys
 import tempfile
 import time
 from typing import Optional
@@ -82,6 +83,20 @@ def write_bytes(path: str, data: bytes) -> None:
 # --------------------------------------------------------------------------- #
 #  Noms et emplacements
 # --------------------------------------------------------------------------- #
+def app_folder() -> str:
+    """Dossier livré avec l'application : icône, moteur OCR, modèles de langue."""
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.dirname(package)
+
+
+def canonical(path: str) -> str:
+    """Chemin absolu, avec les séparateurs de Windows : un même fichier arrive
+    tantôt sous la forme « C:/dossier/a.pdf », tantôt « C:\\dossier\\a.pdf »."""
+    return os.path.normpath(os.path.abspath(path))
+
+
 def data_folder() -> str:
     """Dossier de données de l'application, créé au besoin."""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
