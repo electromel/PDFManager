@@ -62,6 +62,7 @@ class InstanceTest(DataCase):
         other = self.launch("print(instance.hand_over(['a.pdf', r'C:\\x\\été.pdf']))")
         paths = []
         while not paths and other.poll() is None:
+            time.sleep(0.02)                 # la fenêtre ne regarde pas sans arrêt
             paths = instance.take()
         # Chemins absolus : les deux applications n'ont pas le même dossier courant.
         self.assertEqual(paths, [os.path.join(ROOT, "a.pdf"), r"C:\x\été.pdf"])

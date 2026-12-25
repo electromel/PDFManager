@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -80,6 +81,7 @@ class SecondLaunchTest(FileCase):
             self.addCleanup(second.wait)
             paths = []
             while not paths and second.poll() is None:
+                time.sleep(0.02)             # la fenêtre ne regarde pas sans arrêt
                 paths = instance.take()
             self.assertEqual(paths, [self.path("contrat.pdf")])
             self.assertEqual(second.wait(timeout=20), 0)
