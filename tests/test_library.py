@@ -764,6 +764,10 @@ class InboxTest(LibraryCase):
     def setUp(self):
         super().setUp()
         self.window = self.library()
+        # Comme au démarrage : sans ce verrou, la remise prendrait la place de la
+        # fenêtre et effacerait sa propre demande, la croyant abandonnée.
+        self.assertTrue(instance.claim())
+        self.addCleanup(instance.release)
         Inbox(self.window)
 
     def hand_over(self, *paths) -> threading.Thread:

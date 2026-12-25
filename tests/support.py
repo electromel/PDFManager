@@ -407,9 +407,16 @@ class QtCase(FileCase):
 
     # ------------------------------------------------------------ gestes --
     def settle(self, ms: int = 40):
-        """Laisse l'interface traiter ses évènements et ses rendus différés."""
+        """Laisse l'interface traiter ses évènements et ses rendus différés. Ceux qui
+        sont dus dans ce délai sont faits au retour, si lente que soit la machine."""
+        from PySide6.QtCore import QAbstractEventDispatcher, QEventLoop, QTimer
         from PySide6.QtTest import QTest
         QTest.qWait(ms)
+        events = QAbstractEventDispatcher.instance()
+        while events.processEvents(QEventLoop.AllEvents) or any(
+                timer.isActive() and timer.isSingleShot() and timer.interval() <= ms
+                for window in self._windows for timer in window.findChildren(QTimer)):
+            time.sleep(0.001)
 
     def press(self, key, *modifiers):
         """Appuie sur une touche, là où se trouve le focus."""
