@@ -1,0 +1,31 @@
+# Toute la suite de tests, à chaque envoi sur main et sur chaque demande de fusion.
+#
+# Le moteur Tesseract et les modèles de langue ne sont pas dans le dépôt : les tests
+# qui en ont besoin sont ignorés ici. build.bat, lui, les joue sur le poste.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Une demande de fusion exécute le code de son auteur : il ne peut que lire le dépôt.
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # Chaque action est désignée par son commit : une étiquette peut être déplacée.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Dépendances
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+      - name: Tests
+        run: python tests/run.py

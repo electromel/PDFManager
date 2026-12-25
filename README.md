@@ -386,6 +386,9 @@ Tests automatisés, une douzaine de secondes, sans fenêtre à l'écran :
 Les tests travaillent dans des dossiers temporaires et sur des PDF qu'ils
 fabriquent : ils ne touchent ni à vos documents ni aux réglages de l'application.
 
+GitHub les rejoue à chaque envoi sur `main` et sur chaque demande de fusion, sauf ceux
+qui demandent Tesseract ou ses modèles (`.github/workflows/tests.yml`).
+
 ---
 
 ## 5. Associer les PDF à PDF Manager (« Ouvrir avec »)
