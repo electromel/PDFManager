@@ -62,6 +62,11 @@ est demandé au besoin, et la protection est conservée.
 - **Annuler et rétablir** toute modification, des pages, des annotations ou de
   l'OCR : boutons ↶ ↷, ou `Ctrl+Z` et `Ctrl+Y`. Enregistrer n'empêche pas de revenir
   en arrière tant que le document reste ouvert.
+- **Travail retrouvé après un arrêt brutal** (plantage, coupure de courant,
+  redémarrage de Windows) : au démarrage suivant, l'application propose de rouvrir les
+  documents qui n'étaient pas enregistrés. Chacun reprend son nom et reste à
+  enregistrer ; seules les toutes dernières secondes peuvent manquer. Refuser efface
+  ce travail, sans toucher à vos fichiers.
 - **Recherche dans le document** : `Ctrl+F` ouvre une barre en bas. Les passages sont
   surlignés au fil de la saisie ; `Entrée` ou `F3` mène au suivant, `Maj` au
   précédent, `Échap` ferme la barre.
@@ -307,13 +312,19 @@ Elle n'écrit que dans vos dossiers, à votre demande, et dans
   contenu des documents (deux fichiers de 500 Ko au plus). Le bouton
   **« À propos »** (`F1`) l'ouvre ;
 - `memoire.json` : place de la fenêtre, et chemins des documents de la dernière liste ;
+- `recuperation-…` : **copie de chaque document modifié** et pas encore enregistré, pour
+  le retrouver après un arrêt brutal. Elle est effacée dès qu'il est enregistré ou
+  refermé ; après un arrêt brutal, elle attend là le démarrage suivant. Un document
+  protégé par mot de passe le reste dans sa copie. Un autre y est lisible par qui
+  accède à votre session Windows, même si l'original est sur une clé USB ;
 - `tessdata` : modèles de langue téléchargés ;
 - `plantage.log`, `fenetre.lock` et `demandes` : fichiers de service, vides dès qu'ils
   ont servi (détail d'un plantage avant sa copie dans le journal, documents confiés
   par « Ouvrir avec » à la fenêtre déjà ouverte).
 
 Vous pouvez supprimer ce dossier : l'application repart comme au premier démarrage,
-et aucun document n'est touché.
+et aucun document n'est touché. Seul un travail interrompu, et pas encore rouvert,
+serait perdu.
 
 ---
 
@@ -375,7 +386,7 @@ double-clic, **sans installation**.
 Double-cliquez sur **`lancer_sans_build.bat`** (nécessite `tesseract\` rempli ou
 Tesseract installé sur le PC).
 
-Tests automatisés, une douzaine de secondes, sans fenêtre à l'écran :
+Tests automatisés, une vingtaine de secondes, sans fenêtre à l'écran :
 
 ```
 .venv\Scripts\python tests\run.py                 toute la suite
@@ -431,6 +442,7 @@ PDFManager/
    ├─ core\              Documents, sans aucune fenêtre
    │  ├─ document.py     Ouvrir et enregistrer un document en mémoire
    │  ├─ history.py      États successifs d'un document : annuler, rétablir
+   │  ├─ recovery.py     Copies de secours, retrouvées après un arrêt brutal
    │  ├─ files.py        Écriture sûre et noms des fichiers de l'utilisateur
    │  ├─ pages.py        Tourner, déplacer, supprimer, copier, découper, fusionner
    │  ├─ annotations.py  Textes, tracés et surlignages posés sur une page

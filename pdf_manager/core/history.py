@@ -26,11 +26,13 @@ class _State(NamedTuple):
 
 
 class History:
-    def __init__(self):
+    def __init__(self, saved: bool = True):
+        """`saved` : le document est-il, au départ, ce que contient le fichier ?"""
         self._past: List[_State] = []
         self._future: List[_State] = []
         self._known: Dict[bytes, bytes] = {}         # morceaux du dernier état gardé
-        self._revision = self._last = self._saved = 0
+        self._revision = self._last = 0
+        self._saved: Optional[int] = 0 if saved else None    # révision du fichier
 
     @property
     def modified(self) -> bool:

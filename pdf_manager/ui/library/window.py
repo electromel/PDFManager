@@ -8,6 +8,7 @@ droite, et la barre d'outils.
 from __future__ import annotations
 
 import os
+import time
 from typing import Callable, List, Optional
 
 from PySide6.QtCore import QByteArray, QSize, Qt
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import BUILD_DATE, __version__
-from ...core import files, memory
+from ...core import files, memory, recovery
 from .. import dialogs, icons, tasks
 from ..viewer import ViewerWindow
 from .batch import Batch
@@ -229,10 +230,42 @@ class LibraryWindow(QMainWindow):
             if path in listed:
                 self.open_document(path)
 
-    def open_document(self, path: str, page: Optional[int] = None, query: str = ""):
+    def recover(self):
+        """Propose de rouvrir le travail qu'un arrêt brutal a empêché d'enregistrer."""
+        backups = recovery.abandoned()
+        if not backups:
+            return
+        names = "\n".join(
+            os.path.basename(backup.path)
+            + time.strftime("  (%d.%m.%Y, %H:%M)", time.localtime(backup.time))
+            for backup in backups)
+        choice = dialogs.choose(
+            self, "Travail non enregistré",
+            "PDF Manager s'est arrêté avant que ce travail soit enregistré :\n\n"
+            f"{names}\n\nLe rouvrir ? Il restera à enregistrer. Sinon, il est effacé "
+            "définitivement, et vos fichiers restent tels que vous les aviez "
+            "enregistrés.", "Rouvrir", "Effacer ce travail", cancel="")
+        for backup in backups:
+            if choice == "Rouvrir":
+                self._reopen(backup)
+            else:
+                backup.discard()
+
+    def _reopen(self, backup: recovery.Backup):
+        path = backup.path
+        while self.tabs.find(path):          # deux versions d'un même document
+            path = files.free_name(files.with_suffix(path, "_recupere"))
+        self.add_paths([path])
+        self.open_document(path, backup=backup)
+        if self.tabs.find(path):
+            self.statusBar().showMessage(
+                "Travail rouvert : enregistrez-le pour le conserver  (Ctrl+S)")
+
+    def open_document(self, path: str, page: Optional[int] = None, query: str = "",
+                      backup: Optional[recovery.Backup] = None):
         """Affiche un document, à cette page s'il y en a une demandée, avec les
-        passages où se trouve ce texte."""
-        if not self.tabs.open(path):
+        passages où se trouve ce texte. `backup` : voir `ViewerTabs.open`."""
+        if not self.tabs.open(path, backup):
             return
         if self.tabs.isHidden():
             self.tabs.show()

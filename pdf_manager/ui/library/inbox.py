@@ -26,7 +26,8 @@ class Inbox(QObject):
         self._asked: List[str] = []
         watcher = QFileSystemWatcher([instance.mailbox()], self)
         watcher.directoryChanged.connect(self._collect)
-        self._collect()                  # arrivés pendant le démarrage
+        # Ceux qui sont arrivés pendant le démarrage attendent qu'il soit fini.
+        QTimer.singleShot(0, self._collect)
 
     def _collect(self):
         asked = instance.take()

@@ -49,6 +49,12 @@ def snapshot(doc: "pymupdf.Document") -> bytes:
     return doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_KEEP)
 
 
+def save_snapshot(doc: "pymupdf.Document", path: str) -> None:
+    """La même copie, dans un fichier : cinq à dix fois plus rapide, ce qui compte pour
+    un gros document quand la fenêtre attend."""
+    doc.save(path, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+
+
 def to_bytes(doc: "pymupdf.Document") -> bytes:
     """Le document entier, compressé, avec tout ce qu'il porte : signets,
     liens, champs, pièces jointes, étiquettes de page et protection.

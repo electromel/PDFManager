@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import msvcrt
 import os
 import re
 import sys
 import tempfile
 import time
-from typing import Optional
+from typing import IO, Callable, Optional
 
 
 class FileLocked(OSError):
@@ -55,17 +56,41 @@ def sweep(path: str) -> None:
         discard(leftover)
 
 
-def replace(src: str, dst: str, attempts: int = 6, delay: float = 0.3) -> None:
-    """Met `src` à la place de `dst`, en réessayant : un antivirus ou OneDrive
-    tient parfois un fichier une fraction de seconde. Lève `FileLocked`."""
+def _insist(action: Callable[[], None], path: str, attempts: int = 6,
+            delay: float = 0.3) -> None:
+    """Exécute `action` sur ce fichier, en réessayant : un antivirus ou OneDrive tient
+    parfois un fichier une fraction de seconde. Lève `FileLocked`."""
     for attempt in range(attempts):
         try:
-            os.replace(src, dst)
+            action()
             return
         except PermissionError as error:
             if attempt + 1 == attempts:
-                raise FileLocked(dst) from error
+                raise FileLocked(path) from error
             time.sleep(delay)
+
+
+def replace(src: str, dst: str) -> None:
+    """Met `src` à la place de `dst`. Lève `FileLocked`."""
+    _insist(lambda: os.replace(src, dst), dst)
+
+
+def erase(path: str) -> None:
+    """Supprime un fichier. Lève `FileLocked`."""
+    _insist(lambda: os.remove(path), path)
+
+
+def lock(path: str) -> IO:
+    """Réserve ce fichier à ce processus, tant qu'il reste ouvert. Lève `OSError` si un
+    autre le tient. Windows lève le verrou peu après la fin du processus, même s'il
+    s'arrête brutalement."""
+    held = open(path, "ab")
+    try:
+        msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        held.close()
+        raise
+    return held
 
 
 def write_bytes(path: str, data: bytes) -> None:

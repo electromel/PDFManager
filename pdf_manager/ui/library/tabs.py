@@ -12,7 +12,7 @@ from typing import List, Optional
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QMessageBox, QTabWidget
 
-from ...core import files
+from ...core import files, recovery
 from ...core.jobs import explain
 from .. import dialogs
 from ..viewer import ViewerWindow
@@ -46,17 +46,20 @@ class ViewerTabs(QTabWidget):
                      if panel.session.path == path), None)
 
     # ----------------------------------------------------------- ouvrir --
-    def open(self, path: str) -> bool:
-        """Affiche un document, dans son onglet s'il en a déjà un. Renvoie False
-        s'il n'a pas pu être ouvert."""
+    def open(self, path: str, backup: Optional[recovery.Backup] = None) -> bool:
+        """Affiche un document, dans son onglet s'il en a déjà un. `backup` : le
+        travail non enregistré à y reprendre. Renvoie False s'il n'a pas pu être
+        ouvert."""
         panel = self.find(path)
         if panel is None:
             try:
-                panel = ViewerWindow(path)
+                panel = ViewerWindow(path, backup)
             except Exception as error:
+                kept = ("\n\nVotre travail est gardé : il vous sera proposé de nouveau "
+                        "au prochain démarrage." if backup else "")
                 dialogs.fail(self.window(), "Ouverture impossible",
                              f"« {os.path.basename(path)} » n'a pas pu être ouvert."
-                             f"\n\n{explain(error)}", error)
+                             f"\n\n{explain(error)}{kept}", error)
                 return False
             self.addTab(panel, "")
             self._refresh(panel)

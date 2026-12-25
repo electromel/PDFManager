@@ -1,5 +1,13 @@
 # Versions
 
+## 1.8.0 (25.12.2026)
+
+- Travail retrouvé après un plantage ou une coupure de courant : au démarrage suivant,
+  l'application propose de rouvrir les documents qui n'étaient pas enregistrés.
+- Pour cela, une copie de chaque document modifié est gardée dans le dossier de données
+  de l'application, protégée comme l'original, et effacée dès qu'il est enregistré ou
+  refermé.
+
 ## 1.7.0 (24.12.2026)
 
 - Annuler et rétablir (`Ctrl+Z`, `Ctrl+Y`) : pages, annotations et OCR, même après un

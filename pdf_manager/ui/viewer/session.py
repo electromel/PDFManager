@@ -2,7 +2,7 @@
 session.py
 ==========
 Un document ouvert : son contenu en mémoire, son fichier, ce qu'il reste à
-enregistrer, et de quoi revenir en arrière.
+enregistrer, de quoi revenir en arrière, et sa copie de secours.
 
 Toute modification passe par `Session.edit` : c'est là que l'état d'avant est gardé
 et que les vues sont prévenues.
@@ -14,10 +14,12 @@ import os
 from typing import Callable, Optional
 
 import pymupdf
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
-from ...core import document, files
+from ...core import document, files, recovery
 from ...core.history import History
+
+_DELAY = 3000                    # d'une modification à sa copie de secours, en ms
 
 
 class Session(QObject):
@@ -27,13 +29,21 @@ class Session(QObject):
     replaced = Signal()              # les numéros d'objets retenus sont périmés
 
     def __init__(self, path: str, doc: "pymupdf.Document", password: str = "",
+                 backup: Optional[recovery.Backup] = None,
                  parent: Optional[QObject] = None):
+        """`backup` : la copie de secours d'où vient `doc`, s'il n'a pas été lu dans le
+        fichier. Il reste alors à enregistrer."""
         super().__init__(parent)
         self.path = files.canonical(path)
         self.doc = doc
         self.password = password     # pour rouvrir un document protégé
-        self.history = History()
-        self._content = files.digest(self.path)      # ce que le fichier contient
+        self.history = History(saved=backup is None)
+        # Ce que contenait le fichier dont part ce travail.
+        self._content = backup.content if backup else files.digest(self.path)
+        self._backup = backup or recovery.Backup()
+        self._timer = QTimer(self, singleShot=True, interval=_DELAY)
+        self._timer.timeout.connect(self._back_up)
+        self.stateChanged.connect(self._follow)
 
     @property
     def modified(self) -> bool:
@@ -117,8 +127,23 @@ class Session(QObject):
         self.stateChanged.emit()
 
     def close(self) -> None:
+        self._timer.stop()
+        self._backup.discard()
         if not self.doc.is_closed:
             self.doc.close()
+
+    # ------------------------------------------------- copie de secours --
+    def _follow(self) -> None:
+        """La copie existe tant qu'il reste quelque chose à enregistrer."""
+        if not self.modified:
+            self._timer.stop()
+            self._backup.discard()
+        elif not self._timer.isActive():
+            self._timer.start()
+
+    def _back_up(self) -> None:
+        if not self._backup.write(self.doc, self.path, self._content):
+            self._timer.start()      # la précédente s'écrit encore
 
     def _adopt(self, data: bytes) -> None:
         fresh = document.open_bytes(data, self.password)

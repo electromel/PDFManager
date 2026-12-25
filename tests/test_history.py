@@ -53,6 +53,15 @@ class HistoryTest(unittest.TestCase):
         self.history.record(state(0))
         self.assertTrue(self.history.modified)
 
+    def test_recovered_work_is_not_what_the_file_contains(self):
+        self.history = history.History(saved=False)
+        self.assertTrue(self.history.modified)
+        self.edit(0, 1)
+        self.history.undo(state(1))
+        self.assertTrue(self.history.modified)
+        self.history.mark_saved()
+        self.assertFalse(self.history.modified)
+
     def test_common_parts_are_kept_once(self):
         self.edit(*range(50))
         kept = {id(part): len(part) for step in self.history._past for part in step.parts}

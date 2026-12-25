@@ -35,16 +35,13 @@ def _requests() -> List[str]:
 
 
 def claim() -> bool:
-    """Devient la première application, s'il n'y en a pas déjà une. Windows lève le
-    verrou peu après la fin du processus, même s'il s'arrête brutalement."""
+    """Devient la première application, s'il n'y en a pas déjà une."""
     global _lock
     if _lock is None:
         try:
-            lock = open(os.path.join(files.data_folder(), "fenetre.lock"), "ab")
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            _lock = files.lock(os.path.join(files.data_folder(), "fenetre.lock"))
         except OSError:
             return False
-        _lock = lock
         for abandoned in _requests():
             files.discard(abandoned)
     return True

@@ -66,6 +66,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
+    from .core import recovery
     from .ui.library import Inbox, LibraryWindow
     log.start()
     _install_excepthook()
@@ -75,10 +76,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if first:
         window.restore_place()
     window.show()
-    window.open_files(paths)
     if first:
         Inbox(window)
+    window.recover()                         # d'abord : `paths` peut en faire partie
+    window.open_files(paths)
     code = app.exec()
+    recovery.release()
     instance.release()
     log.stop()
     return code

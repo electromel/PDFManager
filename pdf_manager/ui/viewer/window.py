@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QMainWindow, QStackedWidget
 
-from ...core import document, files, ocr
+from ...core import document, files, ocr, recovery
 from .. import dialogs, tasks
 from .annotator import Annotator
 from .continuous import ContinuousView
@@ -43,9 +43,12 @@ _PAGES_HINT = (
 class ViewerWindow(QMainWindow):
     fileWritten = Signal(str)                # document enregistré, ou créé à côté
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, backup: Optional[recovery.Backup] = None):
+        """`backup` : le travail non enregistré à reprendre."""
         super().__init__()
-        self.session = Session(path, *dialogs.open_document(self, path), parent=self)
+        self.session = Session(
+            path, *dialogs.open_document(self, path, backup and backup.read()), backup,
+            parent=self)
         self._signature_waived = False       # l'utilisateur accepte de l'invalider
         self.settings = ToolSettings(self)
         self.thumbnails = ThumbnailView(self.session)
